@@ -21,12 +21,12 @@ Get the second badge running stock firmware with a repeatable way to put Josh's 
 
 ## Acceptance
 
-- [ ] `tools/install.py` refuses a badge whose id isn't the recorded second badge
-- [ ] Stock firmware runs; schedule, nametag, gallery and Hello are in the switcher
-- [ ] After a reset the badge resumes the last launched app
-- [ ] `tools/install.py --dry-run` on an up-to-date badge lists nothing
-- [ ] Panel type and battery reading are in the handoff
-- [ ] `git grep` finds no Wi-Fi names, IPs or keys
+- [x] `tools/install.py` refuses a badge whose id isn't the recorded second badge
+- [x] Stock firmware runs; schedule, nametag, gallery and Hello are in the switcher
+- [x] After a reset the badge resumes the last launched app
+- [x] `tools/install.py --dry-run` on an up-to-date badge lists nothing
+- [x] Panel type and battery reading are in the handoff
+- [x] `git grep` finds no Wi-Fi names, IPs or keys
 
 ## Josh's touchpoint
 
