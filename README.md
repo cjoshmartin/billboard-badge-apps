@@ -1,3 +1,14 @@
+# Billboard Badge apps
+
+Josh's copy of the [Hackaday Supercon 2026 Billboard Badge](https://github.com/Hack-a-Day/2026-Billboard_Badge). It keeps the **stock firmware and app switcher** (Menu +/− to pick, User A/B to launch) and adds Josh's own apps, so the badge can switch between them.
+
+* Josh's apps live in `my_apps/<app>/`. `user_apps/` and `firmware/badge/apps/` stay as upstream has them, so upstream changes merge cleanly (`git fetch upstream`).
+* **In progress: Photos**, a photo frame that shows a vetted photo from Immich every hour, ported from [photo-screensaver](https://github.com/cjoshmartin/photo-screensaver). A bridge on a Mac picks and converts the photos, and the badge sleeps on battery between them. See the [plan](docs/photo-frame-plan.md) and its [phases](docs/phases/README.md).
+
+The rest of this README is upstream's.
+
+---
+
 ![Billboard_Badge](assets/frame_graphic_demo.png "2026 Hackaday Supercon Billboard Badge")
 
 # Badge Hardware

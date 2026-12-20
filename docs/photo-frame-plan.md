@@ -1,0 +1,64 @@
+# Photo frame plan
+
+The first of Josh's own apps for this repo: a port of [photo-screensaver](https://github.com/cjoshmartin/photo-screensaver) to the Billboard Badge. It shows a vetted photo from Josh's Immich server on the 9.7" e-paper and changes it every hour. The badge runs on battery and sleeps in between.
+
+This repo keeps the **stock firmware and app switcher** (unlike the calendar fork, which replaced them). The photo frame is one app in the switcher, next to the stock apps and the ones that come later.
+
+Phase briefs are in [`phases/`](phases/README.md), and handoffs go in [`handoffs/`](handoffs/TEMPLATE.md).
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  I[(Immich)] -- random photos, faces, tags, OCR --> B
+  O[Ollama qwen3.5:4b<br/>on the Mac mini] -- vision check --> B
+  B[Bridge on the Mac mini<br/>photo-screensaver core + HTTP] -- "frame: 960×672 planes" --> G[Badge: Photos app]
+  G -- "report (BOOT)" --> B -- Screensaver/Badge tag --> I
+```
+
+* **Bridge** (`bridge/`, runs on the Mac mini). It reuses photo-screensaver's `core.py` and `screen.py` unchanged, pulled in as a pinned git submodule. It runs the same safety pipeline as the PC screensaver (Immich rules, text check, vision model), with the Ollama on the Mac mini, and keeps its **own** cleared pool in `~/.local/state/badge-photo-bridge`. Before serving a photo it asks Immich again (as `saver.py` does), so people hidden and photos reported on the PC are left out on the badge too. It crops and dithers the photo for the panel and serves it on a LAN port.
+* **Badge app** (`my_apps/photos/`). It wakes every hour, joins Wi-Fi, gets the next frame, copies it into the framebuffers, refreshes the panel, and goes back to deep sleep.
+
+### Why the bridge has its own pool
+
+The PC screensaver's record lives in SQLite on the Omarchy PC. Sharing it would mean the PC must be on. The Mac mini is always on and already runs Ollama, so it does its own checks. The cost is that it checks some photos the PC has already checked, plus a second `photos.db`. Reports from either side are tags in Immich, so both honour them.
+
+## Decisions
+
+| ID | Decision | Source |
+|---|---|---|
+| D-1 | New public repo `cjoshmartin/billboard-badge-apps`, seeded from upstream with its full history. `upstream` is a fetch-only remote. Not a GitHub fork, because the account already has one. | Josh, 2026-12-20 |
+| D-2 | Keep the stock firmware and app switcher. Josh's apps live in `my_apps/<app>/`. `user_apps/` and `firmware/badge/apps/` stay as upstream has them, so upstream merges stay clean. | Josh; folder name by the planner |
+| D-3 | Installed on the badge: the stock apps (schedule, nametag, gallery) plus Josh's apps. No community apps from `user_apps/`. | Josh |
+| D-4 | The TickTick calendar isn't ported yet. It stays on the first badge and in the old fork. | Josh |
+| D-5 | It runs on a **second badge**. User B works on it. The calendar badge isn't touched. | Josh |
+| D-6 | The bridge runs on the **Mac mini** (always on, Ollama with `qwen3.5:4b` already there). | Josh |
+| D-7 | The photo changes **every hour**. | Josh |
+| D-8 | Buttons: **User A = previous**, **User B = next**, **BOOT = report**. Reporting tags the photo `Screensaver/Badge` in Immich (left out everywhere) and moves to the next one. Undo stays on the PC. | Josh |
+| D-9 | Colour: **stock first, then tones**. v1 dithers to white/black/red, plus gray on a B1 panel. A later phase moves to the multi-tone palette from upstream PR #48 (`tone_grid.py`): about 48 grays, reds, maroons and pinks, B1 only. True full colour isn't possible on this panel, which has no green or blue ink. | Josh |
+| D-10 | **Battery with deep sleep**, waking hourly like the calendar. Buttons wake it (see D-12). | Josh |
+| D-11 | Pre-approved: install tesseract (Homebrew) and esptool/mpremote/pytest in virtualenvs on the Mac mini; run the bridge as a launchd LaunchAgent on a LAN port; flash and copy files to the second badge over `/dev/cu.usbmodem*`. **Not** pre-approved: merging PRs to `main` (Josh merges). | Josh |
+| D-12 | Wake buttons: deep-sleep wake needs RTC GPIOs (0–21 on the ESP32-S3). **User B (GPIO16), Menu − (GPIO15) and BOOT (GPIO0) can wake it. User A (GPIO39) and Menu + (GPIO40) can't.** So B wakes it and shows the next photo, BOOT wakes it and reports, and Menu − wakes it into the app switcher (it stays awake there). User A = previous works while it's awake: after any wake, the app stays up for a short window (OQ-2). | Planner, from the pins; open to Josh |
+| D-13 | The badge boots straight back into the photo app after a deep-sleep wake. This uses upstream PR #18 ("Resume the last launched app at boot"), cherry-picked, so the infrastructure change matches upstream's. | Planner |
+| D-14 | Frames go over the wire as the panel's native two 1-bit planes (black, red; 2 × 80 640 bytes), as upstream's photo_upload app does. No PNG decode on the badge, which is slow and memory-hungry at 960×672. | Planner |
+| D-15 | A new case with User A and B reachable comes later, as its own phase. | Josh |
+| D-16 | Privacy (the repo is public): no Immich URL, API key, LAN IPs, Wi-Fi names or real photos in git. Use placeholders (`http://<immich-host>:2283`, `192.168.1.x`, `[Wi-Fi name]`). Config and credentials live outside the repo or in gitignored files. | Standing rule |
+| D-17 | The README stays in sync with every feature change, in the same PR. | Standing rule |
+
+## Open questions
+
+These have defaults so work can go on. Josh can overrule any of them at a touchpoint.
+
+| ID | Question | Default until answered |
+|---|---|---|
+| OQ-1 | Does the second badge have a battery, and which one? | Same as the calendar badge (505060 LiPo on J1); P0 checks |
+| OQ-2 | How long does it stay awake after a button wake, so User A (previous) can be pressed? | 60 s, with the LED bar showing it's awake |
+| OQ-3 | Show who's in the photo (names from Immich) in a corner, as `show_names` does on the PC? | Off on the badge, since it's on a wall in public view |
+| OQ-4 | Crop to fill 960×672, or letterbox? Portrait photos? | Crop to fill, centred on detected faces when Immich has them, else the centre |
+| OQ-5 | Is the second badge's panel a B1 (gray and tones possible) or an '84? | P0 reads `display.supports_grayscale` |
+
+## Risks
+
+* **Tone phase and panel health.** The PR #48 trick uses unbalanced "nudge" waveforms and balances DC in software. Wrong sequences could leave DC on the panel. T0 keeps the PR's balancing, adds a check that every sequence nets to zero, and never runs untested sequences on the panel.
+* **Battery life.** An hourly wake with Wi-Fi plus a ~30 s full colour refresh costs far more than the calendar's four wakes a day. A1 logs the battery voltage on every wake, and I1 estimates days per charge from that and the datasheets (no current meter, like the calendar).
+* **Missed photos.** The vision model is small (see photo-screensaver's README). The badge only ever shows photos that passed every check and were re-checked against Immich just before serving.
