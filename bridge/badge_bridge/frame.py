@@ -279,11 +279,38 @@ def draw_label(kinds, text, boxes, size=22):
 
 
 # ----- the whole thing -----------------------------------------------------------------------------------
-def render(jpeg, faces=(), panel="b1", red=0.5, gray_level=150, label=""):
+# The upstream README's method ("Displaying Images"): remap to firmware/scripts/palette.gif (white, pure red,
+# black) with Floyd-Steinberg, as `magick in.png -remap scripts/palette.gif out.png` does.
+GUIDE_PALETTE = ((255, 255, 255), (255, 0, 0), (0, 0, 0))
+STYLES = ("guide", "bridge")
+
+
+def _guide_palette():
+    swatch = Image.new("RGB", (len(GUIDE_PALETTE), 1))
+    swatch.putdata(list(GUIDE_PALETTE))
+    pal = swatch.quantize(colors=len(GUIDE_PALETTE))
+    rgb = pal.getpalette()[:3 * len(GUIDE_PALETTE)]
+    kind_of = {(255, 255, 255): WHITE, (255, 0, 0): RED, (0, 0, 0): BLACK}
+    lut = bytes(kind_of[tuple(rgb[3 * i:3 * i + 3])] for i in range(len(GUIDE_PALETTE)))
+    return pal, lut + bytes(256 - len(lut))
+
+
+def dither_guide(img):
+    """The README's remap: nearest of white, red and black with Floyd-Steinberg. Returns W*H pixel kinds."""
+    pal, lut = _guide_palette()
+    q = img.convert("RGB").quantize(palette=pal, dither=Image.Dither.FLOYDSTEINBERG)
+    return bytearray(q.tobytes().translate(lut))
+
+
+def render(jpeg, faces=(), panel="b1", red=0.5, gray_level=150, label="", style="guide"):
+    """Crop, tone and dither a photo into a frame. style "guide" (the default, Josh's pick on 2026-12-20) is the
+    upstream README's remap after prepare(); "bridge" is the two-axis dither below, with `red` and B1 gray."""
+    if style not in STYLES:
+        raise ValueError(f"style must be one of {STYLES}")
     img = Image.open(io.BytesIO(jpeg))
     img = ImageOps.exif_transpose(img)
     boxes = face_boxes(faces, img.size)
     img, framed = crop_to_fill(img.convert("RGB"), boxes)
-    kinds = dither(prepare(img), panel, red, gray_level)
+    kinds = dither_guide(prepare(img)) if style == "guide" else dither(prepare(img), panel, red, gray_level)
     draw_label(kinds, label, framed)
     return Frame(kinds, gray_level, framed, label)
