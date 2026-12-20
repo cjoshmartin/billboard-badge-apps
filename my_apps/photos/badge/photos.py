@@ -1,0 +1,602 @@
+"""Photos: a photo frame. Wakes, fetches a frame from the bridge, shows it, sleeps.
+
+Settings: /data/photos.json (from the gitignored secrets/photos.json)
+    {"url": "http://<mac-lan-ip>:8765", "token": "...",
+     "interval_s": 3600,     timer wake (D-7)
+     "awake_s": 60,          awake window after a button wake (D-19)
+     "stay_awake": false,    dev: never deep-sleep, run the timer in-process
+     "gray": true,           ask for gray (panel=b1) frames if the panel says it can
+     "badge": "photo-frame"} optional: the bridge keeps a per-badge history
+
+Wakes (D-8, D-12), see _photos_core.ACTIONS:
+    timer                -> GET /frame?dir=next, then sleep straight away
+    User B (GPIO16)      -> dir=next          \
+    BOOT (GPIO0)         -> POST /report?id=  |  then 60 s awake, one dim LED:
+    power-on / reset     -> dir=current       /  A = prev, B = next, BOOT = report
+    Menu - (GPIO15)      -> the app switcher's menu, no sleep
+User A (GPIO39) and Menu + (GPIO40) aren't RTC pins and can't wake the chip.
+
+Deep sleep only happens from this app's arun(), so only while Photos is the
+active app. A failure keeps the picture, blinks the LED bar red and tries again
+at the next wake; on the 3rd failure in a row the last frame (cached in
+/data/photos_frame.bin) is redrawn with a status line. Every cycle is a line in
+/data/photos_log.csv. Under 10 % battery: "Charge me" and no timer.
+"""
+
+import asyncio as aio
+import gc
+import json
+import os
+import sys
+import time
+
+import esp32
+import machine
+import network
+from machine import ADC, Pin, mem32
+
+from apps import _photos_core as core
+from apps.base_app import BaseApp
+from lib.button import PRESSED_READ, Boot, MenuMinus, MenuPlus, UserA, UserB
+from lib.epd import display
+from lib.led_bar import NUM_LEDS, leds
+
+SETTINGS_FILE = "/data/photos.json"
+WLAN_FILE = "/data/wlan_credentials.json"
+LOG_FILE = "/data/photos_log.csv"
+CACHE_FILE = "/data/photos_frame.bin"
+NOGRAY_FILE = "/data/photos_nogray"  # written when a gray refresh failed: no more gray
+
+DEFAULTS = {"interval_s": 3600, "awake_s": 60, "stay_awake": False, "timeout_s": 20,
+            "gray": True, "badge": None}
+JOIN_TIMEOUT_MS = 15000
+REFRESH_TIMEOUT_MS = 150000  # a mixed refresh takes ~35 s plus its gray passes
+
+BATT_SENSE_PIN = 14
+STATUS_LED_PIN = 1  # active low
+LED_DATA_PIN = 38
+EPD_PWR_PIN = 48
+HELD_PINS = (STATUS_LED_PIN, LED_DATA_PIN, EPD_PWR_PIN)
+
+AWAKE_LED = NUM_LEDS - 1
+AWAKE_LED_COLOR = (0, 0, 3)
+FAIL_COLOR = (8, 0, 0)
+
+RTC_MAX = 2048
+
+
+def _release_holds():
+    """Undo what _deep_sleep() held, first thing after a wake (at import, so it
+    happens whichever app the switcher resumes). Only the holds and the RTC pad
+    pulls change; pin modes and levels stay as lib/ set them."""
+    try:
+        esp32.gpio_deep_sleep_hold(False)
+        for n in HELD_PINS:
+            Pin(n, hold=False)
+        for reg in core.PAD_REGS.values():
+            mem32[reg] = mem32[reg] & ~(core.PAD_RUE | core.PAD_RDE)
+    except Exception as ex:
+        print("Photos: release holds:", ex)
+
+
+def _boot_wake():
+    try:
+        status = mem32[core.EXT1_STATUS_REG] & core.EXT1_STATUS_MASK
+    except Exception:
+        status = 0
+    return core.wake_kind(machine.reset_cause(), machine.wake_reason(), status)
+
+
+_release_holds()
+BOOT_WAKE = _boot_wake()
+print("Photos: boot wake", BOOT_WAKE)
+
+
+# ---------------------------------------------------------------- state
+
+
+def rtc_state():
+    """Kept in RTC memory: survives deep sleep and machine.reset(), not power
+    loss or the RESET button (then the bridge's dir=current fills it again)."""
+    try:
+        raw = machine.RTC().memory()
+        d = json.loads(raw) if raw else {}
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def rtc_save(d):
+    data = json.dumps(d).encode()
+    if len(data) <= RTC_MAX:
+        machine.RTC().memory(data)
+
+
+def load_settings():
+    s = dict(DEFAULTS)
+    try:
+        with open(SETTINGS_FILE) as f:
+            s.update(json.load(f))
+    except (OSError, ValueError) as ex:
+        print("Photos: no settings:", ex)
+    return s
+
+
+def now_tm(utc_offset=0):
+    return time.localtime(time.time() + (utc_offset or 0))
+
+
+def set_clock(date_header):
+    tm = core.parse_http_date(date_header) if date_header else None
+    if tm:
+        y, mo, d, hh, mm, ss = tm
+        machine.RTC().datetime((y, mo, d, core.weekday(y, mo, d), hh, mm, ss, 0))
+    return tm is not None
+
+
+def read_battery():
+    """Read before Wi-Fi: GPIO14 is on ADC2."""
+    try:
+        nic = network.WLAN(network.WLAN.IF_STA)
+        if nic.active():
+            return None
+        adc = ADC(Pin(BATT_SENSE_PIN), atten=ADC.ATTN_11DB)
+        vals = sorted(adc.read_uv() for _ in range(16))
+        return core.battery_from_uv(vals[len(vals) // 2])
+    except Exception as ex:
+        print("Photos: battery:", ex)
+        return None
+
+
+def log_row(row):
+    try:
+        try:
+            size = os.stat(LOG_FILE)[6]
+        except OSError:
+            size = -1
+        if size < 0:
+            with open(LOG_FILE, "w") as f:
+                f.write(",".join(core.LOG_FIELDS) + "\n")
+        elif size > core.LOG_TRIM_BYTES:
+            with open(LOG_FILE) as f:
+                lines = f.readlines()
+            with open(LOG_FILE, "w") as f:
+                for line in core.keep_last(lines):
+                    f.write(line)
+            del lines
+        with open(LOG_FILE, "a") as f:
+            f.write(core.csv_line(row))
+    except Exception as ex:
+        print("Photos: log:", ex)
+    print("Photos:", core.csv_line(row).strip())
+
+
+# ---------------------------------------------------------------- Wi-Fi
+
+
+def wifi_off():
+    try:
+        nic = network.WLAN(network.WLAN.IF_STA)
+        if nic.active():
+            try:
+                nic.disconnect()
+            except Exception:
+                pass
+            nic.active(False)
+        network.WLAN(network.WLAN.IF_AP).active(False)
+    except Exception as ex:
+        print("Photos: wifi off:", ex)
+
+
+async def wifi_on():
+    """Join the first network in /data/wlan_credentials.json that answers
+    (the http_poller format). Returns the RSSI. Never prints names or keys."""
+    try:
+        with open(WLAN_FILE) as f:
+            creds = json.load(f)
+    except (OSError, ValueError):
+        raise core.BridgeError("wifi", "no " + WLAN_FILE)
+    nic = network.WLAN(network.WLAN.IF_STA)
+    nic.active(True)
+    for i, c in enumerate(creds):
+        try:
+            nic.connect(c["ssid"], c["key"])
+        except Exception as ex:
+            print("Photos: network %d: %r" % (i, ex))
+            continue
+        t0 = time.ticks_ms()
+        while time.ticks_diff(time.ticks_ms(), t0) < JOIN_TIMEOUT_MS:
+            if nic.isconnected():
+                try:
+                    return nic.status("rssi")
+                except Exception:
+                    return None
+            await aio.sleep_ms(50)
+        print("Photos: network %d didn't join" % i)
+        try:
+            nic.disconnect()
+        except Exception:
+            pass
+    raise core.BridgeError("wifi", "no network joined")
+
+
+# ---------------------------------------------------------------- drawing
+
+
+def big_text(fb, text, x, y, scale, color=1):
+    """framebuf's 8x8 font, `scale` times bigger."""
+    import framebuf
+
+    w = 8 * len(text)
+    buf = bytearray((w + 7) // 8 * 8)
+    small = framebuf.FrameBuffer(buf, w, 8, framebuf.MONO_HLSB)
+    small.text(text, 0, 0, 1)
+    for yy in range(8):
+        for xx in range(w):
+            if small.pixel(xx, yy):
+                fb.fill_rect(x + xx * scale, y + yy * scale, scale, scale, color)
+
+
+def draw_charge_me(batt):
+    display.clear()
+    msg = "Charge me"
+    scale = 12
+    big_text(display.black, msg, (960 - 8 * scale * len(msg)) // 2, 230, scale)
+    display.red.fill_rect(240, 360, 480, 12, 1)
+    note = "Battery low (%s%%). Plug in USB. The buttons still wake it." % (
+        batt["pct"] if batt else "?")
+    display.black.text(note, (960 - 8 * len(note)) // 2, 420, 1)
+
+
+def draw_status_line(text):
+    """A small black-on-white strip along the bottom (white is 00 in both planes)."""
+    y = 672 - 20
+    display.black.fill_rect(0, y, 960, 20, 0)
+    display.red.fill_rect(0, y, 960, 20, 0)
+    display.black.text(text[:118], 8, y + 6, 1)
+
+
+def save_cache():
+    with open(CACHE_FILE, "wb") as f:
+        f.write(display._framebuffer_black)
+        f.write(display._framebuffer_red)
+
+
+def load_cache():
+    try:
+        with open(CACHE_FILE, "rb") as f:
+            a = f.readinto(display._framebuffer_black)
+            b = f.readinto(display._framebuffer_red)
+        return a == core.PLANE_BYTES and b == core.PLANE_BYTES
+    except OSError:
+        return False
+
+
+def gray_allowed(settings):
+    if not (display.supports_grayscale and settings.get("gray", True)):
+        return False
+    try:
+        os.stat(NOGRAY_FILE)
+        return False
+    except OSError:
+        return True
+
+
+async def refresh(mixed):
+    """Queue the framebuffers and wait until the panel is done (the driver
+    powers the panel's DC/DC down at the end of every refresh). False if it
+    never finished: then the driver's task has died (seen when a gray pass
+    times out on BUSY), so start a new one."""
+    display.update(mixed=mixed)
+    await aio.sleep_ms(100)
+    t0 = time.ticks_ms()
+    while not display.is_done_updating():
+        if time.ticks_diff(time.ticks_ms(), t0) > REFRESH_TIMEOUT_MS:
+            break
+        await aio.sleep_ms(100)
+    else:
+        return True
+    if not (display._refreshing_hw or display.lock.locked()):
+        print("Photos: the display task died, starting a new one")
+        display._framebuffer_ready.clear()
+        display._display_updated.set()
+        aio.create_task(display.run())
+    return False
+
+
+async def display_idle():
+    while not display.is_done_updating() or display.lock.locked():
+        await aio.sleep_ms(100)
+
+
+async def blink_fail():
+    for _ in range(3):
+        leds.fill(FAIL_COLOR)
+        await aio.sleep_ms(200)
+        leds.fill((0, 0, 0))
+        await aio.sleep_ms(200)
+
+
+# ---------------------------------------------------------------- the app
+
+
+class PhotosApp(BaseApp):
+    def __init__(self):
+        super().__init__("Photos")
+        self.sleep_ms = 50
+        self.boot_wake = BOOT_WAKE  # used by the first launch after this boot
+        self.settings = dict(DEFAULTS)
+        self.task = None
+        self.pending = None  # a press while busy: (wake, action), the last one wins
+        self.window_until = None  # ticks_ms: end of the awake window, None = sleep when idle
+        self.timer_at = None  # stay_awake only: ticks_ms of the in-process "timer wake"
+        self.no_timer = False  # low battery: sleep until a button
+        self.led_lit = 0
+
+    # ---- the loop the switcher calls while Photos is active
+
+    async def arun(self):
+        try:
+            await self._step()
+        except Exception as ex:
+            print("Photos hit an exception", ex)
+            sys.print_exception(ex)
+            gc.collect()
+        await aio.sleep_ms(self.sleep_ms)
+
+    async def _step(self):
+        if self.launched:
+            self._on_launch()
+            return
+        press = self._press()
+        busy = self.task is not None and not self.task.done()
+        if press:
+            self._extend_window()
+            if busy:
+                self.pending = press
+                return
+            self._start(*press)
+            return
+        if busy:
+            return
+        if self.pending:
+            p, self.pending = self.pending, None
+            self._start(*p)
+            return
+        if self.window_until is not None:
+            if time.ticks_diff(self.window_until, time.ticks_ms()) > 0:
+                self._awake_led(True)
+                return
+            self.window_until = None
+            self._awake_led(False)
+        if self.settings.get("stay_awake"):
+            if self.timer_at is None:
+                self.timer_at = time.ticks_add(time.ticks_ms(), int(self.settings["interval_s"]) * 1000)
+            elif time.ticks_diff(self.timer_at, time.ticks_ms()) <= 0:
+                self.timer_at = None
+                self._start("timer", "next")
+            return
+        await self._deep_sleep()
+
+    def _on_launch(self):
+        wake = self.boot_wake or "menu"
+        self.boot_wake = None
+        # A button still held from the wake mustn't count as a second press
+        for b in (UserA, UserB, Boot):
+            b.pressed()
+        self.settings = load_settings()
+        self.pending = None
+        self.timer_at = None
+        print("Photos: launched, wake", wake)
+        if core.ACTIONS[wake] == "switcher":
+            self._open_switcher()
+            return
+        self.window_until = None
+        if wake in core.INTERACTIVE:
+            self._extend_window()
+        self._start(wake, core.ACTIONS[wake])
+
+    def _press(self):
+        if UserA.pressed():
+            return ("a", "prev")
+        if UserB.pressed():
+            return ("b", "next")
+        if Boot.pressed():
+            return ("boot", "report")
+        return None
+
+    def _extend_window(self):
+        self.window_until = time.ticks_add(time.ticks_ms(), int(self.settings["awake_s"]) * 1000)
+
+    def _awake_led(self, on):
+        # Re-written every step: the display driver clears the bar after a refresh
+        if on:
+            leds[AWAKE_LED] = AWAKE_LED_COLOR
+            leds.write()
+            self.led_lit = 1
+        elif self.led_lit:
+            leds.fill((0, 0, 0))
+            self.led_lit = 0
+
+    def _open_switcher(self):
+        """Menu - woke it: hand over to the switcher's menu, as Menu +/- does."""
+        import lib.app_switcher as sw
+
+        s = sw.switcher
+        s.selection_idx = s.active_idx
+        s.selecting_mode = True
+        MenuMinus._pressed_state = PRESSED_READ
+        MenuPlus._pressed_state = PRESSED_READ
+        row = {"time": core.fmt_iso(now_tm(rtc_state().get("utc_off"))), "wake": "menu_minus",
+               "action": "switcher", "result": "menu", "uptime_ms": time.ticks_ms()}
+        batt = read_battery()
+        if batt:
+            row.update(mv=batt["mv"], pct=batt["pct"], usb=batt["usb"])
+        log_row(row)
+        print("Photos: Menu - wake, opening the app switcher")
+
+    def _start(self, wake, action):
+        self.task = aio.create_task(self._cycle(wake, action))
+
+    # ---- one fetch-and-show
+
+    async def _cycle(self, wake, action):
+        try:
+            await self._fetch_and_show(wake, action)
+        finally:
+            # The awake window runs from when the picture is up (or the
+            # failure is shown), not from the press
+            if wake in core.INTERACTIVE and not self.no_timer:
+                self._extend_window()
+
+    async def _fetch_and_show(self, wake, action):
+        t_start = time.ticks_ms()
+        st = rtc_state()
+        off = st.get("utc_off")
+        row = {"wake": wake, "action": action, "start_ms": t_start, "fails": st.get("fails", 0)}
+        wifi_off()  # the battery sense needs the radio off
+        batt = read_battery()
+        if batt:
+            row.update(mv=batt["mv"], pct=batt["pct"], usb=batt["usb"])
+        if core.is_low(batt, st.get("low", False)):
+            row["result"] = "low_battery"
+            if not st.get("low_shown"):
+                await display_idle()
+                draw_charge_me(batt)
+                t = time.ticks_ms()
+                await refresh(False)
+                row["refresh_ms"] = time.ticks_diff(time.ticks_ms(), t)
+                st["low_shown"] = True
+            st["low"] = True
+            self.no_timer = True
+            self.window_until = None
+            self._finish(row, st, t_start, off)
+            return
+        st["low"] = False
+        st["low_shown"] = False
+        self.no_timer = False
+
+        await display_idle()
+        url = self.settings.get("url")
+        token = self.settings.get("token", "")
+        panel = "b1" if gray_allowed(self.settings) else "84"
+        badge = self.settings.get("badge")
+        if action == "report" and not st.get("id"):
+            print("Photos: no photo id to report, asking for the current one")
+            action = row["action"] = "current"
+        if action == "report":
+            path = core.report_path(st["id"], panel, badge)
+        else:
+            path = core.frame_path(action, panel, badge)
+        method = "POST" if action == "report" else "GET"
+        res = None
+        try:
+            if not url:
+                raise core.BridgeError("config", "no url in " + SETTINGS_FILE)
+            t = time.ticks_ms()
+            row["rssi"] = await wifi_on()
+            row["wifi_ms"] = time.ticks_diff(time.ticks_ms(), t)
+            t = time.ticks_ms()
+            res = core.request(url, token, method, path, display._framebuffer_black,
+                               display._framebuffer_red, int(self.settings["timeout_s"]))
+            row["dl_ms"] = time.ticks_diff(time.ticks_ms(), t)
+        except core.BridgeError as ex:
+            row["result"] = str(ex)
+        except Exception as ex:
+            row["result"] = "error: %r" % (ex,)
+        finally:
+            wifi_off()
+
+        if res is not None:
+            if set_clock(res["date"]) and res["utc_offset"] is not None:
+                st["utc_off"] = off = res["utc_offset"]
+            mixed = res["mixed"] and panel == "b1"
+            t = time.ticks_ms()
+            shown = await refresh(mixed)
+            row["refresh_ms"] = time.ticks_diff(time.ticks_ms(), t)
+            row["uptime_ms"] = time.ticks_ms()
+            row.update(result="ok", photo=res["id"], mixed=mixed)
+            if res.get("reported"):
+                row["result"] = "ok reported=" + res["reported"]
+            if not shown:
+                row["result"] = "refresh_failed"
+                if mixed:
+                    # The plain pass runs first, so the picture is up without
+                    # its gray. Don't send this panel gray again.
+                    row["result"] = "refresh_failed: gray off from now"
+                    try:
+                        with open(NOGRAY_FILE, "w") as f:
+                            f.write("gray refresh timed out\n")
+                    except OSError:
+                        pass
+                    mixed = False
+            st.update(id=res["id"], mixed=mixed, fails=0, fail_since=None, status_shown=False)
+            try:
+                save_cache()
+            except Exception as ex:
+                print("Photos: cache:", ex)
+            row["fails"] = 0
+        else:
+            fails = st.get("fails", 0) + 1
+            st["fails"] = row["fails"] = fails
+            if fails == 1:
+                tm = now_tm(off)
+                st["fail_since"] = core.fmt_since(tm) if core.clock_ok(tm) else None
+            await blink_fail()
+            if fails >= core.FAILS_FOR_STATUS and not st.get("status_shown"):
+                if load_cache():
+                    draw_status_line(core.status_line(st.get("fail_since")))
+                    t = time.ticks_ms()
+                    await refresh(bool(st.get("mixed")))
+                    row["refresh_ms"] = time.ticks_diff(time.ticks_ms(), t)
+                    row["result"] += " +status"
+                    st["status_shown"] = True
+                else:
+                    print("Photos: no cached frame for the status line")
+        self._finish(row, st, t_start, off)
+
+    def _finish(self, row, st, t_start, off):
+        rtc_save(st)
+        row["cycle_ms"] = time.ticks_diff(time.ticks_ms(), t_start)
+        row.setdefault("uptime_ms", time.ticks_ms())
+        tm = now_tm(off)
+        row["time"] = core.fmt_iso(tm)
+        row["photo"] = row.get("photo") or st.get("id")
+        log_row(row)
+        gc.collect()
+
+    # ---- sleep
+
+    async def _deep_sleep(self):
+        """Only reached from arun(), i.e. while Photos is the active app and
+        the switcher isn't showing its menu."""
+        import lib.app_switcher as sw
+
+        s = sw.switcher
+        if s.selecting_mode or s.apps[s.active_idx] is not self:
+            return
+        await display_idle()
+        # A held wake button would wake it again at once: wait for release
+        pins = [Pin(n, Pin.IN, Pin.PULL_UP) for n in core.WAKE_PINS]
+        t0 = time.ticks_ms()
+        while any(p.value() == 0 for p in pins) and time.ticks_diff(time.ticks_ms(), t0) < 5000:
+            await aio.sleep_ms(50)
+        interval = int(self.settings.get("interval_s", 3600))
+        print("Photos: deep sleep, timer", "off" if self.no_timer else "%d s" % interval)
+        wifi_off()
+        leds.fill((0, 0, 0))
+        # Off, and held there through sleep so nothing floats
+        Pin(STATUS_LED_PIN, Pin.OUT, value=1, hold=True)
+        Pin(LED_DATA_PIN, Pin.OUT, value=0, hold=True)
+        Pin(EPD_PWR_PIN, Pin.OUT, value=0, hold=True)
+        # ext1 any-low on GPIO0, 15, 16. On the ESP32-S3, WAKEUP_ALL_LOW (0)
+        # is ESP-IDF's ESP_EXT1_WAKEUP_ANY_LOW (checked on this badge).
+        esp32.wake_on_ext1(pins=pins, level=esp32.WAKEUP_ALL_LOW)
+        # The RTC pads have their own pulls, off by default: turn the pull-ups on
+        for reg in core.PAD_REGS.values():
+            mem32[reg] = (mem32[reg] | core.PAD_RUE) & ~core.PAD_RDE
+        esp32.gpio_deep_sleep_hold(True)
+        time.sleep_ms(20)
+        if self.no_timer:
+            machine.deepsleep()
+        machine.deepsleep(interval * 1000)
