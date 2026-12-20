@@ -34,13 +34,14 @@ async def main():
         configs = json_configs.load()
     except OSError: 
         configs = {}
-    if "load_counter" in configs:
-        configs["load_counter"] = configs["load_counter"] + 1
-    else:
-        configs["load_counter"] = 1
-    json_configs.store(configs)
+    # This repo's one change here: a deep-sleep wake (Photos, hourly) isn't a
+    # boot, so no counter bump (a flash write) and no splash screens
+    woke = machine.reset_cause() == machine.DEEPSLEEP_RESET
+    if not woke:
+        configs["load_counter"] = configs.get("load_counter", 0) + 1
+        json_configs.store(configs)
     print("Checking out the load-in counter")
-    if configs['load_counter'] < 2: 
+    if not woke and configs['load_counter'] < 2: 
         ## Out of the box config.  Check out the counter in data/panel_config.json
         ## do splashscreen
         leds.fill((0,1,1))
@@ -48,7 +49,7 @@ async def main():
         display.draw_png(f"/data/graphics/supercon-x-splash.png")
         display.update()
         leds.fill((0,1,0))
-    if configs['load_counter'] == 42:
+    if not woke and configs['load_counter'] == 42:
         leds.fill((1,1,0))
         display.clear()
         display.draw_png(f"/data/graphics/never_epd.png")

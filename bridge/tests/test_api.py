@@ -1,5 +1,5 @@
 """The HTTP API against a fake Immich: the re-check before serving, reports, history and the token."""
-import json, shutil, threading, urllib.error, urllib.request
+import json, shutil, threading, time, urllib.error, urllib.request
 
 import pytest
 
@@ -102,6 +102,14 @@ def test_frame_format(bridge):
     code, h, body = bridge.call("/frame?dir=current&panel=84")
     assert code == 200 and len(body) == 161280 and h["X-Mixed"] == "0"
     assert frame.GRAY not in frame.unpack(body)
+
+
+def test_frame_sends_the_macs_utc_offset(bridge):
+    """Optional, as the stub sends it: seconds east of UTC, so the badge can log local times."""
+    photos(bridge, 1)
+    for path, method in (("/frame?dir=next&panel=84", "GET"), ("/frame?dir=current&panel=b1", "GET")):
+        code, h, _ = bridge.call(path, method)
+        assert code == 200 and int(h["X-Utc-Offset"]) == time.localtime().tm_gmtoff
 
 
 def test_bad_arguments(bridge):

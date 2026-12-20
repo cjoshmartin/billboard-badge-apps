@@ -49,13 +49,21 @@ Wi-Fi comes from `/data/wlan_credentials.json` (the `http_poller` format, see [`
 
 `time, wake, action, result, photo, mixed, mv, pct, usb, start_ms, wifi_ms, dl_ms, refresh_ms, cycle_ms, uptime_ms, fails, rssi`
 
-* `time` is the bridge's clock (the badge sets its RTC from each response's `Date`; it shows local time when the bridge sends `X-Utc-Offset`). Lines before the first good fetch after a power loss read 2000-01-01.
+* `time` is the Mac mini's local time: the badge sets its RTC from each response's `Date` and the bridge's `X-Utc-Offset`. Lines before the first good fetch after a power loss read 2000-01-01.
 * `wake`: `timer`, `b`, `a`, `boot`, `menu_minus`, `reset`, `power_on`, `menu` (launched from the app menu). `mv` is the regulator input, read before Wi-Fi (GPIO14 is on ADC2); `usb` is 1 on USB power, and then `pct` is empty.
 * `start_ms` is how long after the wake the app started; `uptime_ms` is when the picture was done.
 
+[`tools/photos_log.py`](../../tools/photos_log.py) reads it off the badge and sums it up: the wakes, the failures, and for the latest stint on battery (the lines since it last logged USB power) any missed hourly wake and the % drop per day; then the awake time per wake and how long a charge lasts (from that voltage drop, once there's half a day and a 1 % drop, and from the datasheets). The badge must be on USB; it waits for the next wake (press User B to wake it now), stops that wake before its refresh, reads the file, keeps a copy in `~/.cache/badge-photos/logs/`, and resets the badge, which shows the current photo again and sleeps a minute later.
+
 ```bash
-.venv/bin/python tools/badge.py --who me get /data/photos_log.csv -
+BADGE_WHO=me .venv/bin/python tools/photos_log.py               # from the badge
+.venv/bin/python tools/photos_log.py --file photos_log.csv      # a saved copy
+.venv/bin/python tools/badge.py --who me get /data/photos_log.csv -   # just the raw file
 ```
+
+## Battery
+
+An estimate from the datasheets, not yet a measurement (no current meter). Measured on the badge: a timer wake is awake about 46 s (median of 9, on USB against the real bridge: ~5 s to start, Wi-Fi ~3.5 s, download 0.4 to 2 s, refresh 34.5 s). At about 110 mA awake (80 to 150) and about 255 µA asleep (the calendar plan's figures for this board: the 10 k/10 k battery divider ~185 µA, the LDO ~55 µA, the ESP32-S3 ~10 µA), that's about 40 mAh a day: **about 41 days (31 to 53)** on the 1800 mAh cell down to 10 %. The 8 WS2812B LEDs sit on the unswitched 3.3 V rail; if they idle at 2 to 8 mA in sleep, it's **7 to 19 days**. Each button press from sleep adds ~106 s awake (~3 mAh). `tools/photos_log.py` prints the real figure from the voltage once the badge has spent a day on battery.
 
 ## Testing without the bridge
 

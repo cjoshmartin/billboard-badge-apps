@@ -24,6 +24,11 @@ def log(*a):
     print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, file=sys.stderr, flush=True)
 
 
+def utc_offset_s(t=None):
+    """This Mac's offset from UTC now, in seconds east (the badge's clock runs in UTC)."""
+    return time.localtime(t).tm_gmtoff
+
+
 def stamp(t):
     return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(t)) if t else None
 
@@ -210,7 +215,7 @@ def make_handler(app):
             body = fr.planes()
             self.send(200, body, "application/octet-stream",
                       {"X-Photo-Id": photo["asset"]["id"], "X-Mixed": "1" if (panel == "b1" and fr.mixed) else "0",
-                       **(extra or {})})
+                       "X-Utc-Offset": str(utc_offset_s()), **(extra or {})})
 
         def frame(self, q):
             panel, badge = self.args(q)

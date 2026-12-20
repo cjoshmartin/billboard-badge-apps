@@ -17,7 +17,9 @@ python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
 .venv/bin/python tools/install.py              # copy changed files, then reset the badge
 ```
 
-`install.py` copies `firmware/badge/` and the apps listed in [`my_apps/apps.txt`](my_apps/apps.txt), plus any gitignored files in [`secrets/`](secrets/README.md) (for example Wi-Fi). It only writes files that changed, and it refuses any badge but the recorded one. `tools/badge.py` gives a REPL-level toolbox (`ls`, `run -c`, `put`, `reset --follow`) and shares a lock with other tools using the same USB port.
+`install.py` copies `firmware/badge/` and the apps listed in [`my_apps/apps.txt`](my_apps/apps.txt), plus any gitignored files in [`secrets/`](secrets/README.md) (for example Wi-Fi). It only writes files that changed, and it refuses any badge but the recorded one. `tools/badge.py` gives a REPL-level toolbox (`ls`, `run -c`, `put`, `reset --follow`) and shares a lock with other tools using the same USB port. With `BADGE_WHO=<name>` set, `install.py` installs under that lock name and leaves a lock you already hold in place.
+
+`firmware/badge/main.py` has one change from upstream's: a wake from deep sleep isn't counted as a boot, so it doesn't bump `/data/panel_config.json`'s `load_counter` (a flash write each hourly wake) and never shows the counter's splash screens. A reset or power-on still counts.
 
 The badge starts again in the last app launched from the menu (upstream PR #18). Hold Menu + or Menu − while it boots to get the menu.
 
@@ -32,7 +34,9 @@ The badge starts again in the last app launched from the menu (upstream PR #18).
 | User A | Previous photo, in the 60 s it stays awake after a button wake (it can't wake the chip) |
 | Menu − | Wakes it into the app menu |
 
-After a button wake it stays awake 60 s with one dim LED lit; every press restarts that. If Wi-Fi or the bridge fails it keeps the picture and blinks the LED bar red; after three failed wakes in a row it adds "Bridge unreachable since …" along the bottom. Under 10 % battery it shows "Charge me" and only the buttons wake it. Settings go in the gitignored `secrets/photos.json` ([example](secrets/photos.example.json)); each wake is logged to `/data/photos_log.csv`. For testing without the bridge, `bridge/stub_server.py` serves synthetic frames.
+After a button wake it stays awake 60 s with one dim LED lit; every press restarts that. If Wi-Fi or the bridge fails it keeps the picture and blinks the LED bar red; after three failed wakes in a row it adds "Bridge unreachable since …" along the bottom. Under 10 % battery it shows "Charge me" and only the buttons wake it. Settings go in the gitignored `secrets/photos.json` ([example](secrets/photos.example.json)); each wake is logged to `/data/photos_log.csv`, in the Mac mini's local time (the bridge sends its UTC offset). `tools/photos_log.py` reads that log off the badge and sums it up, with a battery estimate. For testing without the bridge, `bridge/stub_server.py` serves synthetic frames.
+
+**Battery (1800 mAh 505060 LiPo on J1), estimated, not yet measured.** A timer wake is awake about 46 s (measured: Wi-Fi ~3.5 s, download under 2 s, a 34.5 s refresh). From the datasheets (no current meter, as for the calendar), that's about 40 mAh a day, so **about 41 days a charge (31 to 53)**. If the 8 WS2812B LEDs idle at 2 to 8 mA in deep sleep, as such parts often do, it's **7 to 19 days**, and that unknown is the biggest one. Each button press from sleep adds about 3 mAh. A day on battery, read with `tools/photos_log.py`, turns this into a real figure from the voltage drop.
 
 ## Photo frame bridge
 

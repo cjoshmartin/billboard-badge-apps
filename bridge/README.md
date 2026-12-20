@@ -61,7 +61,7 @@ Everything except `/health` needs `Authorization: Bearer <token>`; without it th
 
 | Request | Answer |
 |---|---|
-| `GET /frame?dir=next\|prev\|current&panel=b1\|84` | The frame: `application/octet-stream`, exactly 161 280 bytes. Headers `X-Photo-Id: <asset id>` and `X-Mixed: 1\|0` |
+| `GET /frame?dir=next\|prev\|current&panel=b1\|84` | The frame: `application/octet-stream`, exactly 161 280 bytes. Headers `X-Photo-Id: <asset id>`, `X-Mixed: 1\|0` and `X-Utc-Offset: <seconds east of UTC>` (this Mac's time zone, so the badge can log local times; optional for the badge) |
 | `POST /report?id=<asset>&panel=b1\|84` | Tags the photo `Screensaver/Badge` in Immich and blocks it here, then answers like `dir=next`. If Immich can't be reached, the tag is queued and sent later, and the photo is blocked here anyway. Header `X-Reported: tagged\|queued` |
 | `GET /preview.png?id=<asset>&panel=b1\|84[&red=0.5]` | The dithered frame as a PNG, for checking on the Mac. Without `id`, the badge's current photo. `404` if the photo isn't cleared or may not be shown now |
 | `GET /health` | No token needed. `ok`, `problem`, the cleared count, queued labels and the last check run. No photo data |
