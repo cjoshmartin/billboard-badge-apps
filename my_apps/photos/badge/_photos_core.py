@@ -9,6 +9,8 @@ photos.py imports it as apps._photos_core.
     battery_from_uv(uv) / is_low(batt, was_low)       GPIO14 sense -> {"mv", "pct", "usb"}
     request(url, token, method, path, black, red)     one bridge call, straight into the planes
     parse_http_date(), weekday(), fmt_since()         the clock comes from the bridge's Date
+    predict_wake(), sleep_for_s(), status_text()      the "87% · next 3:05 PM" label (S1)
+    label_size(), label_rect(), draw_label(), grab()  ... drawn straight into the planes
     csv_line(), LOG_FIELDS                            /data/photos_log.csv
 """
 
@@ -321,6 +323,7 @@ def request(url, token, method, path, black, red, timeout_s=20, sock_mod=None):
             "date": headers.get("date"),
             "utc_offset": off,
             "reported": headers.get("x-reported"),
+            "corner": corner_or_default(headers.get("x-status-corner")),
         }
     finally:
         if f is not None and f is not s:
@@ -376,12 +379,228 @@ def status_line(since):
 
 
 FAILS_FOR_STATUS = 3
+STATUS_LINE_H = 20  # the "Bridge unreachable since ..." strip along the bottom
+
+# ---------------------------------------------------------------- status label (S1)
+
+# "87% · next 3:05 PM" (or "USB · next 3:05 PM") in a corner of every picture,
+# black on white, drawn into the planes just before display.update(): no extra
+# refresh, and never red.
+
+# When the next timer wake comes. The app sleeps until exactly the time on the
+# label (sleep_for_s), so the label is right to the RTC timer's drift. The
+# prediction only decides when that is: the refresh (34.2 to 35 s on this
+# panel, A1 and F1), the cache write and log (~1.5 s, I1), the awake window
+# after a button wake, then the interval.
+REFRESH_S = 35
+SETTLE_S = 2
+
+
+def predict_wake(now_s, interval_s, awake_s=0, refresh_s=REFRESH_S):
+    """The timer wake after a picture drawn at now_s (seconds since the epoch),
+    rounded to the nearest whole minute: the minute the label shows. awake_s is
+    the awake window (0 for a timer wake, which sleeps straight away)."""
+    t = now_s + refresh_s + SETTLE_S + awake_s + interval_s
+    return (t + 30) // 60 * 60
+
+
+def sleep_for_s(wake_at, now_s, interval_s):
+    """How long to deep-sleep: until wake_at (the time on the panel) when that's
+    plausible, else the plain interval (no label, or it's far off: say the app
+    sat in the switcher's menu for a while)."""
+    if wake_at is None:
+        return interval_s
+    left = int(wake_at - now_s)
+    if interval_s // 2 <= left <= interval_s + 120:
+        return left
+    return interval_s
+
+
+def fmt_clock(tm):
+    """(y, m, d, hh, mm, ...) -> "3:05 PM"."""
+    h = tm[3] % 12 or 12
+    return "%d:%02d %s" % (h, tm[4], "AM" if tm[3] < 12 else "PM")
+
+
+DOT = "·"
+
+
+def status_text(batt, wake_tm=None, wake_in_s=None):
+    """"87% · next 3:05 PM"; "USB · next ..." on USB (the sense pin sees USB,
+    not the cell); just "next ..." when the battery can't be read. Without a
+    clock (wake_tm None): "next in 60 min"."""
+    if wake_tm is not None:
+        nxt = "next " + fmt_clock(wake_tm)
+    else:
+        nxt = "next in %d min" % ((int(wake_in_s or 0) + 30) // 60)
+    if batt is None:
+        return nxt
+    head = "USB" if batt["usb"] or batt["pct"] is None else "%d%%" % batt["pct"]
+    return "%s %s %s" % (head, DOT, nxt)
+
+
+# The glyphs framebuf.text() draws: MicroPython's 8x8 font
+# (extmod/font_petme128_8x8.h, MIT licence), only the characters the label
+# uses, plus a middle dot. 8 columns each, bit 0 = the top row; rows 0 to 6
+# hold the ink. Drawn here rather than with framebuf so it's the same on the
+# Mac (tests) and on the badge, and proportional (narrower than 8 px a letter).
+FONT = {
+    "0": b"\x00\x3e\x7f\x49\x45\x7f\x3e\x00",
+    "1": b"\x00\x40\x44\x7f\x7f\x40\x40\x00",
+    "2": b"\x00\x62\x73\x51\x49\x4f\x46\x00",
+    "3": b"\x00\x22\x63\x49\x49\x7f\x36\x00",
+    "4": b"\x00\x18\x18\x14\x16\x7f\x7f\x10",
+    "5": b"\x00\x27\x67\x45\x45\x7d\x39\x00",
+    "6": b"\x00\x3e\x7f\x49\x49\x7b\x32\x00",
+    "7": b"\x00\x03\x03\x79\x7d\x07\x03\x00",
+    "8": b"\x00\x36\x7f\x49\x49\x7f\x36\x00",
+    "9": b"\x00\x26\x6f\x49\x49\x7f\x3e\x00",
+    "%": b"\x00\x63\x33\x18\x0c\x66\x63\x00",
+    ":": b"\x00\x00\x00\x24\x24\x00\x00\x00",
+    "?": b"\x00\x02\x03\x51\x59\x0f\x06\x00",
+    "A": b"\x00\x7c\x7e\x0b\x0b\x7e\x7c\x00",
+    "B": b"\x00\x7f\x7f\x49\x49\x7f\x36\x00",
+    "M": b"\x00\x7f\x7f\x06\x0c\x06\x7f\x7f",
+    "P": b"\x00\x7f\x7f\x09\x09\x0f\x06\x00",
+    "S": b"\x00\x26\x6f\x49\x49\x7b\x32\x00",
+    "U": b"\x00\x3f\x7f\x40\x40\x7f\x3f\x00",
+    "e": b"\x00\x38\x7c\x54\x54\x5c\x58\x00",
+    "i": b"\x00\x00\x00\x7d\x7d\x00\x00\x00",
+    "m": b"\x00\x7c\x7c\x18\x30\x18\x7c\x7c",
+    "n": b"\x00\x7c\x7c\x04\x04\x7c\x78\x00",
+    "t": b"\x04\x04\x3f\x7f\x44\x64\x20\x00",
+    "x": b"\x00\x44\x6c\x38\x38\x6c\x44\x00",
+    DOT: b"\x18\x18",
+}
+GLYPH_ROWS = 7
+SPACE_COLS = 3
+LABEL_SCALE = 3  # 21 px letters, ~4 mm on this panel: readable from a step away
+LABEL_PAD = 8
+LABEL_MARGIN = 12  # from the panel's edges, as the bridge's names label
+CORNERS = ("tl", "tr", "bl", "br")
+DEFAULT_CORNER = "tr"  # when the bridge doesn't say (X-Status-Corner)
+
+
+def corner_or_default(v):
+    v = (v or "").strip().lower()
+    return v if v in CORNERS else DEFAULT_CORNER
+
+
+def text_columns(text):
+    """The label's ink, one byte per font column (bit 0 = top), proportional:
+    each glyph trimmed to its ink, one blank column between glyphs."""
+    out = bytearray()
+    for i, ch in enumerate(text):
+        if ch == " ":
+            out.extend(bytes(SPACE_COLS))
+            continue
+        g = FONT.get(ch, FONT["?"])
+        a, b = 0, len(g)
+        while a < b and not g[a]:
+            a += 1
+        while b > a and not g[b - 1]:
+            b -= 1
+        if out and out[-1]:
+            out.append(0)
+        out.extend(g[a:b])
+    return out
+
+
+def label_size(text, scale=LABEL_SCALE):
+    return len(text_columns(text)) * scale + 2 * LABEL_PAD, GLYPH_ROWS * scale + 2 * LABEL_PAD
+
+
+def label_rect(corner, w, h, bottom=0):
+    """(x, y, w, h) of a w x h label in `corner`, LABEL_MARGIN from the edges;
+    `bottom` px more from the bottom edge (to clear the status line)."""
+    corner = corner_or_default(corner)
+    x = LABEL_MARGIN if corner[1] == "l" else WIDTH - LABEL_MARGIN - w
+    y = LABEL_MARGIN if corner[0] == "t" else HEIGHT - LABEL_MARGIN - bottom - h
+    return x, y, w, h
+
+
+def fill_rect(plane, x, y, w, h, on):
+    """Set (on) or clear the bits of a rectangle in a MONO_HLSB plane."""
+    x0, x1 = max(0, x), min(WIDTH, x + w)
+    y0, y1 = max(0, y), min(HEIGHT, y + h)
+    if x0 >= x1 or y0 >= y1:
+        return
+    row = WIDTH // 8
+    b0, b1 = x0 >> 3, (x1 - 1) >> 3
+    m0 = 0xFF >> (x0 & 7)
+    m1 = (0xFF << (7 - ((x1 - 1) & 7))) & 0xFF
+    if b0 == b1:
+        m0 = m1 = m0 & m1
+    mid = (b"\xff" if on else b"\x00") * max(0, b1 - b0 - 1)
+    for yy in range(y0, y1):
+        r = yy * row
+        for i, m in ((b0, m0), (b1, m1)):
+            plane[r + i] = (plane[r + i] | m) if on else (plane[r + i] & ~m & 0xFF)
+        if mid:
+            plane[r + b0 + 1:r + b1] = mid
+
+
+def _byte_span(rect):
+    x, y, w, h = rect
+    return x >> 3, (x + w + 7) >> 3, y, h
+
+
+def grab(planes, rect):
+    """A copy of what's under `rect` in each plane (whole bytes), for put()."""
+    b0, b1, y, h = _byte_span(rect)
+    row = WIDTH // 8
+    out = []
+    for p in planes:
+        buf = bytearray((b1 - b0) * h)
+        for i in range(h):
+            r = (y + i) * row
+            buf[i * (b1 - b0):(i + 1) * (b1 - b0)] = p[r + b0:r + b1]
+        out.append(buf)
+    return out
+
+
+def put(planes, rect, saved):
+    """Undo draw_label(): put back what grab() copied."""
+    b0, b1, y, h = _byte_span(rect)
+    row = WIDTH // 8
+    n = b1 - b0
+    for p, buf in zip(planes, saved):
+        for i in range(h):
+            r = (y + i) * row
+            p[r + b0:r + b1] = buf[i * n:(i + 1) * n]
+
+
+def draw_label(black, red, text, corner, bottom=0, scale=LABEL_SCALE):
+    """Black text on a white box (white is no ink in either plane) in `corner`.
+    Returns the box (x, y, w, h)."""
+    cols = text_columns(text)
+    w, h = label_size(text, scale)
+    rect = label_rect(corner, w, h, bottom)
+    x, y = rect[0], rect[1]
+    fill_rect(black, x, y, w, h, False)
+    fill_rect(red, x, y, w, h, False)
+    for c, bits in enumerate(cols):
+        if not bits:
+            continue
+        xx = x + LABEL_PAD + c * scale
+        r = 0
+        while r < GLYPH_ROWS:
+            if bits >> r & 1:
+                n = 1  # a vertical run of ink in this column: one rectangle
+                while r + n < GLYPH_ROWS and bits >> (r + n) & 1:
+                    n += 1
+                fill_rect(black, xx, y + LABEL_PAD + r * scale, scale, n * scale, True)
+                r += n
+            else:
+                r += 1
+    return rect
+
 
 # ---------------------------------------------------------------- log
 
 LOG_FIELDS = ("time", "wake", "action", "result", "photo", "mixed", "mv", "pct", "usb",
               "start_ms", "wifi_ms", "dl_ms", "refresh_ms", "cycle_ms", "uptime_ms",
-              "fails", "rssi", "led_ms")
+              "fails", "rssi", "led_ms", "next")
 LOG_HEADER = ",".join(LOG_FIELDS) + "\n"
 LOG_KEEP = 500
 LOG_TRIM_BYTES = 60000  # trim to the last LOG_KEEP lines once the file passes this

@@ -23,6 +23,12 @@ downloading, then 4 to 8 across the refresh) and turns it off when the picture
 is up. A press while awake flashes the whole bar in its colour (A blue) first.
 Timer wakes keep the driver's own refresh blink.
 
+Status label (S1): every picture gets "87% · next 3:05 PM" (battery, or USB,
+and when the next timer wake comes) in black on white in a corner, drawn into
+the planes before display.update(), so it costs no refresh. The bridge names
+the corner (X-Status-Corner, clear of faces and the names label; top right
+without it). The app then sleeps until exactly that minute.
+
 Deep sleep only happens from this app's arun(), so only while Photos is the
 active app. A failure keeps the picture, blinks the LED bar red and tries again
 at the next wake; on the 3rd failure in a row the last frame (cached in
@@ -372,6 +378,7 @@ class PhotosApp(BaseApp):
         self.window_until = None  # ticks_ms: end of the awake window, None = sleep when idle
         self.timer_at = None  # stay_awake only: ticks_ms of the in-process "timer wake"
         self.no_timer = False  # low battery: sleep until a button
+        self.wake_at = None  # the timer wake the panel's label shows (time.time() seconds)
         # LED bar feedback (F1): [colour, step, ticks the step began] or None
         self.progress = None
         self.flash = None  # (colour, ticks_ms until): a press while awake
@@ -421,7 +428,7 @@ class PhotosApp(BaseApp):
             self._leds()
         if self.settings.get("stay_awake"):
             if self.timer_at is None:
-                self.timer_at = time.ticks_add(time.ticks_ms(), int(self.settings["interval_s"]) * 1000)
+                self.timer_at = time.ticks_add(time.ticks_ms(), self._sleep_s() * 1000)
             elif time.ticks_diff(self.timer_at, time.ticks_ms()) <= 0:
                 self.timer_at = None
                 self._start("timer", "next")
@@ -437,6 +444,7 @@ class PhotosApp(BaseApp):
         self.settings = load_settings()
         self.pending = None
         self.timer_at = None
+        self.wake_at = None
         self.progress = self.flash = self.led_frame = None
         print("Photos: launched, wake", wake)
         if core.ACTIONS[wake] == "switcher":
@@ -569,6 +577,7 @@ class PhotosApp(BaseApp):
             st["low"] = True
             self.no_timer = True
             self.window_until = None
+            self.wake_at = None
             self._finish(row, st, t_start, off)
             return
         st["low"] = False
@@ -613,6 +622,8 @@ class PhotosApp(BaseApp):
             if set_clock(res["date"]) and res["utc_offset"] is not None:
                 st["utc_off"] = off = res["utc_offset"]
             mixed = res["mixed"] and panel == "b1"
+            st["corner"] = res["corner"]
+            label = self._draw_label(wake, batt, off, res["corner"], row)
             self._progress("refresh")
             t = time.ticks_ms()
             shown = await refresh(mixed)
@@ -637,7 +648,7 @@ class PhotosApp(BaseApp):
                     mixed = False
             st.update(id=res["id"], mixed=mixed, fails=0, fail_since=None, status_shown=False)
             try:
-                save_cache()
+                self._save_cache(label)
             except Exception as ex:
                 print("Photos: cache:", ex)
             row["fails"] = 0
@@ -652,6 +663,7 @@ class PhotosApp(BaseApp):
             if fails >= core.FAILS_FOR_STATUS and not st.get("status_shown"):
                 if load_cache():
                     draw_status_line(core.status_line(st.get("fail_since")))
+                    self._draw_label(wake, batt, off, st.get("corner"), row, core.STATUS_LINE_H)
                     t = time.ticks_ms()
                     await refresh(bool(st.get("mixed")))
                     row["refresh_ms"] = time.ticks_diff(time.ticks_ms(), t)
@@ -660,6 +672,57 @@ class PhotosApp(BaseApp):
                 else:
                     print("Photos: no cached frame for the status line")
         self._finish(row, st, t_start, off)
+
+    # ---- the status label (S1)
+
+    def _planes(self):
+        return (display._framebuffer_black, display._framebuffer_red)
+
+    def _save_cache(self, label):
+        """The cache keeps the photo without the label (a status line redraws
+        it with a fresh one); the framebuffers keep what the panel shows."""
+        if not label:
+            save_cache()
+            return
+        planes = self._planes()
+        rect, under = label
+        shown = core.grab(planes, rect)
+        core.put(planes, rect, under)
+        try:
+            save_cache()
+        finally:
+            core.put(planes, rect, shown)
+
+    def _sleep_s(self):
+        interval = int(self.settings.get("interval_s", 3600))
+        return core.sleep_for_s(self.wake_at, time.time(), interval)
+
+    def _draw_label(self, wake, batt, off, corner, row, bottom=0):
+        """Draw "87% · next 3:05 PM" into the planes, just before a refresh.
+        Sets wake_at (the deep sleep aims for it). Returns (rect, what was
+        under it) for core.put(), or None if it couldn't be drawn."""
+        try:
+            interval = int(self.settings.get("interval_s", 3600))
+            awake = int(self.settings.get("awake_s", 60)) if wake in core.INTERACTIVE else 0
+            now = time.time()
+            if core.clock_ok(time.localtime(now)):
+                self.wake_at = core.predict_wake(now, interval, awake)
+                tm = time.localtime(self.wake_at + (off or 0))
+                text = core.status_text(batt, tm)
+                row["next"] = core.fmt_iso(tm)
+            else:
+                self.wake_at = None
+                text = core.status_text(batt, None, core.REFRESH_S + awake + interval)
+            planes = self._planes()
+            w, h = core.label_size(text)
+            rect = core.label_rect(corner, w, h, bottom)
+            under = core.grab(planes, rect)
+            core.draw_label(planes[0], planes[1], text, corner, bottom)
+            print("Photos: label %r at %s" % (text, rect))
+            return rect, under
+        except Exception as ex:
+            print("Photos: label:", ex)
+            return None
 
     def _finish(self, row, st, t_start, off):
         rtc_save(st)
@@ -687,7 +750,7 @@ class PhotosApp(BaseApp):
         t0 = time.ticks_ms()
         while any(p.value() == 0 for p in pins) and time.ticks_diff(time.ticks_ms(), t0) < 5000:
             await aio.sleep_ms(50)
-        interval = int(self.settings.get("interval_s", 3600))
+        interval = self._sleep_s()
         print("Photos: deep sleep, timer", "off" if self.no_timer else "%d s" % interval)
         wifi_off()
         # The bar must be dark: lit WS2812s would drain the battery all night

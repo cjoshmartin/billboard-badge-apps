@@ -30,6 +30,7 @@ class Frame:
     gray_level: int = 150
     face_boxes: list = field(default_factory=list)
     label: str = ""
+    status_corner: str = "tr"           # where the badge should draw its battery / next-refresh label
 
     @property
     def mixed(self):
@@ -246,7 +247,14 @@ def pick_corner(w, h, boxes):
 
 
 def draw_label(kinds, text, boxes, size=22):
-    """A small black-on-white label in the corner with the fewest faces. Changes `kinds` in place."""
+    """A small black-on-white label in the corner with the fewest faces. Changes `kinds` in place.
+    Returns the corner's name, or None without a label."""
+    placed = draw_label_box(kinds, text, boxes, size)
+    return placed and placed[0]
+
+
+def draw_label_box(kinds, text, boxes, size=22):
+    """draw_label(), returning (corner name, (x, y, w, h)) or None."""
     if not text:
         return None
     f = font(size)
@@ -275,7 +283,37 @@ def draw_label(kinds, text, boxes, size=22):
         for xx in range(w):
             on = ink[yy * stride + (xx >> 3)] & (0x80 >> (xx & 7))
             kinds[row + xx] = BLACK if on else WHITE
-    return name
+    return name, (x, y, w, h)
+
+
+# ----- where the badge's status label goes ---------------------------------------------------------------
+# The badge draws "87% · next 3:05 PM" itself (my_apps/photos, S1), 12 px from the edges like the names label.
+# Its widest text ("100% · next 12:44 PM") is 361 x 37 px; this is a little more, so the choice holds.
+STATUS_W, STATUS_H = 400, 44
+STATUS_CORNERS = {"top right": "tr", "top left": "tl", "bottom right": "br", "bottom left": "bl"}
+
+
+def pick_status_corner(boxes, names=None, w=STATUS_W, h=STATUS_H):
+    """The corner for the badge's status label: never over the names label (`names`, its (x, y, w, h)), then
+    the fewest faces, then the least face area; on a tie top right (the badge's default), top left, bottom
+    right, bottom left. Returns "tr", "tl", "br" or "bl"."""
+    spots = corners(w, h)
+
+    def cost(name):
+        x, y = spots[name]
+        hits_names = 0
+        if names:
+            nx, ny, nw, nh = names
+            hits_names = int(min(x + w, nx + nw) > max(x, nx) and min(y + h, ny + nh) > max(y, ny))
+        n, area = 0, 0.0
+        for b in boxes:
+            ox = min(x + w, b[2]) - max(x, b[0])
+            oy = min(y + h, b[3]) - max(y, b[1])
+            if ox > 0 and oy > 0:
+                n += 1
+                area += ox * oy
+        return hits_names, n, area
+    return STATUS_CORNERS[min(STATUS_CORNERS, key=cost)]   # min() keeps the first of equals
 
 
 # ----- the whole thing -----------------------------------------------------------------------------------
@@ -312,5 +350,6 @@ def render(jpeg, faces=(), panel="b1", red=0.5, gray_level=150, label="", style=
     boxes = face_boxes(faces, img.size)
     img, framed = crop_to_fill(img.convert("RGB"), boxes)
     kinds = dither_guide(prepare(img)) if style == "guide" else dither(prepare(img), panel, red, gray_level)
-    draw_label(kinds, label, framed)
-    return Frame(kinds, gray_level, framed, label)
+    placed = draw_label_box(kinds, label, framed)
+    status = pick_status_corner(framed, placed and placed[1])
+    return Frame(kinds, gray_level, framed, label, status)

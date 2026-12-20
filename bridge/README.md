@@ -61,8 +61,8 @@ Everything except `/health` needs `Authorization: Bearer <token>`; without it th
 
 | Request | Answer |
 |---|---|
-| `GET /frame?dir=next\|prev\|current&panel=b1\|84` | The frame: `application/octet-stream`, exactly 161 280 bytes. Headers `X-Photo-Id: <asset id>`, `X-Mixed: 1\|0` and `X-Utc-Offset: <seconds east of UTC>` (this Mac's time zone, so the badge can log local times; optional for the badge) |
-| `POST /report?id=<asset>&panel=b1\|84` | Tags the photo `Screensaver/Badge` in Immich and blocks it here, then answers like `dir=next`. If Immich can't be reached, the tag is queued and sent later, and the photo is blocked here anyway. Header `X-Reported: tagged\|queued` |
+| `GET /frame?dir=next\|prev\|current&panel=b1\|84` | The frame: `application/octet-stream`, exactly 161 280 bytes. Headers `X-Photo-Id: <asset id>`, `X-Mixed: 1\|0`, `X-Utc-Offset: <seconds east of UTC>` (this Mac's time zone, so the badge can log local times; optional for the badge) and `X-Status-Corner: tl\|tr\|bl\|br` (where the badge should draw its battery and next-refresh label; optional, the badge uses `tr` without it) |
+| `POST /report?id=<asset>&panel=b1\|84` | Tags the photo `Screensaver/Badge` in Immich and blocks it here, then answers like `dir=next` (with the same headers). If Immich can't be reached, the tag is queued and sent later, and the photo is blocked here anyway. Header `X-Reported: tagged\|queued` |
 | `GET /preview.png?id=<asset>&panel=b1\|84[&red=0.5]` | The dithered frame as a PNG, for checking on the Mac. Without `id`, the badge's current photo. `404` if the photo isn't cleared or may not be shown now |
 | `GET /health` | No token needed. `ok`, `problem`, the cleared count, queued labels and the last check run. No photo data |
 
@@ -90,6 +90,8 @@ Immich's `preview` JPEG, EXIF rotation applied, is scaled to cover 960×672 and 
 * **`bridge`**: Floyd–Steinberg to white, black and red, plus gray on a B1 panel. Redness (red minus the larger of green and blue) starts past photo_upload's bar for the `red` setting, `150 - 120 × red`, and the error is spread in brightness and redness together, so warm areas get red dots in proportion to how red they are and neutral and skin tones stay out of red. A frame takes about 0.3 s on the Mac mini.
 
 If anyone in the photo has a name in Immich, the names go in a small black-on-white label in the corner with the fewest faces (bottom left on a tie), written as `saver.py`'s `who_is_in()` writes them ("Ana, Ben and 1 other"). The function is read from `saver.py` itself, which can't be imported here because it needs GTK.
+
+The badge draws its own status label ("87% · next 3:05 PM", [`my_apps/photos`](../my_apps/photos/README.md)) on top of the frame. `X-Status-Corner` names the corner for it, chosen the same way as the names label's, for a 400×44 box (the badge's widest label is 361×37) 12 px from the edges: never over the names label, then the fewest faces, then the least face area, and on a tie top right, top left, bottom right, bottom left. The frame itself is unchanged.
 
 ## Commands
 

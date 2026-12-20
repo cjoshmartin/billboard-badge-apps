@@ -112,6 +112,20 @@ def test_frame_sends_the_macs_utc_offset(bridge):
         assert code == 200 and int(h["X-Utc-Offset"]) == time.localtime().tm_gmtoff
 
 
+def test_frame_names_the_status_corner(bridge):
+    """S1: X-Status-Corner says where the badge should draw its battery / next-refresh label."""
+    ana = bridge.immich.person("Ana")
+    photos(bridge, 1, people=[ana])
+    photos(bridge, 1)                                       # something to move on to after the report
+    for path, method in (("/frame?dir=next&panel=84", "GET"), ("/frame?dir=current&panel=b1", "GET")):
+        code, h, _ = bridge.call(path, method)
+        assert code == 200 and h["X-Status-Corner"] in ("tl", "tr", "bl", "br")
+    fr = bridge.app.photos.frame(bridge.app.photos.choose("badge", "current"), "b1")
+    assert h["X-Status-Corner"] == fr.status_corner
+    code, h, _ = bridge.call(f"/report?id={h['X-Photo-Id']}&panel=b1", "POST")
+    assert code == 200 and h["X-Status-Corner"] in ("tl", "tr", "bl", "br")
+
+
 def test_bad_arguments(bridge):
     photos(bridge, 1)
     assert bridge.call("/frame?dir=next&panel=b2")[0] == 400

@@ -215,7 +215,7 @@ def make_handler(app):
             body = fr.planes()
             self.send(200, body, "application/octet-stream",
                       {"X-Photo-Id": photo["asset"]["id"], "X-Mixed": "1" if (panel == "b1" and fr.mixed) else "0",
-                       "X-Utc-Offset": str(utc_offset_s()), **(extra or {})})
+                       "X-Utc-Offset": str(utc_offset_s()), "X-Status-Corner": fr.status_corner, **(extra or {})})
 
         def frame(self, q):
             panel, badge = self.args(q)

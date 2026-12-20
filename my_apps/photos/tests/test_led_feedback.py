@@ -73,11 +73,12 @@ def test_progress_frame_blinks_the_leading_led():
 # ---------------------------------------------------------------- the log
 
 
-def test_log_has_led_ms_last():
-    assert core.LOG_FIELDS[-1] == "led_ms"
+def test_log_has_led_ms_after_the_older_columns():
+    # led_ms came with F1, after rssi; S1 added "next" after it
+    assert core.LOG_FIELDS.index("led_ms") == core.LOG_FIELDS.index("rssi") + 1
     assert core.LOG_HEADER == ",".join(core.LOG_FIELDS) + "\n"
     cols = core.csv_line({"wake": "b", "led_ms": 512}).rstrip("\n").split(",")
-    assert cols[-1] == "512" and len(cols) == len(core.LOG_FIELDS)
+    assert cols[core.LOG_FIELDS.index("led_ms")] == "512" and len(cols) == len(core.LOG_FIELDS)
 
 
 def test_old_log_header_is_replaced():
