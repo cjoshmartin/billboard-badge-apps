@@ -32,7 +32,7 @@ E1's brief is written when wave 3 starts, after Josh says what he wants from the
 
 | When | What | Time |
 |---|---|---|
-| P0 | Plug the second badge into the Mac mini over USB. Say whether it has a battery (OQ-1). Put your Wi-Fi name and password in the gitignored file the agent names | ~5 min |
+| P0 | Plug the second badge into the Mac mini over USB. Put your Wi-Fi name and password in the gitignored file the agent names | ~5 min |
 | B1 | Make an Immich API key with the permissions listed in B1, store it in the Mac mini's Keychain with the command the agent gives, and put your Immich address in the bridge's config file (outside the repo) | ~5 min |
 | I1 | Unplug the badge and leave it on battery for a day; glance at a few photos; press A, B and BOOT once each | ~5 min + waiting |
 | T0 | Take one phone photo of the tone test grid on the panel, in daylight, straight on, and drop it in the folder the agent names | ~5 min |

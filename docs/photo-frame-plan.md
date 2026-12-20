@@ -38,24 +38,23 @@ The PC screensaver's record lives in SQLite on the Omarchy PC. Sharing it would 
 | D-9 | Colour: **stock first, then tones**. v1 dithers to white/black/red, plus gray on a B1 panel. A later phase moves to the multi-tone palette from upstream PR #48 (`tone_grid.py`): about 48 grays, reds, maroons and pinks, B1 only. True full colour isn't possible on this panel, which has no green or blue ink. | Josh |
 | D-10 | **Battery with deep sleep**, waking hourly like the calendar. Buttons wake it (see D-12). | Josh |
 | D-11 | Pre-approved: install tesseract (Homebrew) and esptool/mpremote/pytest in virtualenvs on the Mac mini; run the bridge as a launchd LaunchAgent on a LAN port; flash and copy files to the second badge over `/dev/cu.usbmodem*`. **Not** pre-approved: merging PRs to `main` (Josh merges). | Josh |
-| D-12 | Wake buttons: deep-sleep wake needs RTC GPIOs (0–21 on the ESP32-S3). **User B (GPIO16), Menu − (GPIO15) and BOOT (GPIO0) can wake it. User A (GPIO39) and Menu + (GPIO40) can't.** So B wakes it and shows the next photo, BOOT wakes it and reports, and Menu − wakes it into the app switcher (it stays awake there). User A = previous works while it's awake: after any wake, the app stays up for a short window (OQ-2). | Planner, from the pins; open to Josh |
+| D-12 | Wake buttons: deep-sleep wake needs RTC GPIOs (0–21 on the ESP32-S3). **User B (GPIO16), Menu − (GPIO15) and BOOT (GPIO0) can wake it. User A (GPIO39) and Menu + (GPIO40) can't.** So B wakes it and shows the next photo, BOOT wakes it and reports, and Menu − wakes it into the app switcher (it stays awake there). User A = previous works while it's awake: after any wake, the app stays up for 60 s (D-19). | Planner, from the pins |
 | D-13 | The badge boots straight back into the photo app after a deep-sleep wake. This uses upstream PR #18 ("Resume the last launched app at boot"), cherry-picked, so the infrastructure change matches upstream's. | Planner |
 | D-14 | Frames go over the wire as the panel's native two 1-bit planes (black, red; 2 × 80 640 bytes), as upstream's photo_upload app does. No PNG decode on the badge, which is slow and memory-hungry at 960×672. | Planner |
 | D-15 | A new case with User A and B reachable comes later, as its own phase. | Josh |
 | D-16 | Privacy (the repo is public): no Immich URL, API key, LAN IPs, Wi-Fi names or real photos in git. Use placeholders (`http://<immich-host>:2283`, `192.168.1.x`, `[Wi-Fi name]`). Config and credentials live outside the repo or in gitignored files. | Standing rule |
 | D-17 | The README stays in sync with every feature change, in the same PR. | Standing rule |
+| D-18 | The second badge has the same 505060 LiPo as the calendar badge, not plugged in yet. Build deep sleep now; USB until Josh connects it (OQ-1). | Josh, 2026-12-20 |
+| D-19 | After a B or BOOT wake it stays awake **60 s** so User A (previous) works. Every press restarts the 60 s (OQ-2). | Josh |
+| D-20 | **Show names** of the people in the photo (from Immich) in a small corner label, as `show_names` does on the PC (OQ-3). The bridge draws it into the frame. | Josh |
+| D-21 | **Crop to fill** 960×672, centred on the faces' bounding boxes when Immich has them, otherwise the centre. Portrait photos lose top and bottom (OQ-4). | Josh |
 
 ## Open questions
 
-These have defaults so work can go on. Josh can overrule any of them at a touchpoint.
-
 | ID | Question | Default until answered |
 |---|---|---|
-| OQ-1 | Does the second badge have a battery, and which one? | Same as the calendar badge (505060 LiPo on J1); P0 checks |
-| OQ-2 | How long does it stay awake after a button wake, so User A (previous) can be pressed? | 60 s, with the LED bar showing it's awake |
-| OQ-3 | Show who's in the photo (names from Immich) in a corner, as `show_names` does on the PC? | Off on the badge, since it's on a wall in public view |
-| OQ-4 | Crop to fill 960×672, or letterbox? Portrait photos? | Crop to fill, centred on detected faces when Immich has them, else the centre |
 | OQ-5 | Is the second badge's panel a B1 (gray and tones possible) or an '84? | P0 reads `display.supports_grayscale` |
+| OQ-6 | What should the new case (E1) do besides making User A and B reachable? | Asked when wave 3 starts |
 
 ## Risks
 

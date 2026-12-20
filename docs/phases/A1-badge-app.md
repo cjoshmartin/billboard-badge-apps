@@ -2,7 +2,7 @@
 
 **Wave 1, in parallel with B1 · needs the badge · branch `cjoshmartin/photo-a1`**
 
-The badge side: wake, fetch a frame, show it, sleep. Plan: [`../photo-frame-plan.md`](../photo-frame-plan.md) (D-7, D-8, D-10, D-12 to D-14, OQ-2).
+The badge side: wake, fetch a frame, show it, sleep. Plan: [`../photo-frame-plan.md`](../photo-frame-plan.md) (D-7, D-8, D-10, D-12 to D-14, D-19).
 
 B1 is built at the same time, so work against a **stub frame server**: add `bridge/stub_server.py`, which serves the B1 API (`/frame`, `/report`, `/health`, with the token) from a few synthetic test frames (gradients, text, a checker), so A1 never waits on Immich.
 
@@ -19,7 +19,7 @@ B1 is built at the same time, so work against a **stub frame server**: add `brid
    | Menu − (GPIO15) | Don't sleep; open the app switcher's selection mode |
    | Power-on or reset | `dir=current` |
 
-   After a button wake, stay awake for 60 s (OQ-2) with one dim LED lit, so User A (GPIO39, which can't wake the chip) can go back with `dir=prev`. Any button press restarts the 60 s.
+   After a button wake, stay awake for 60 s (D-19) with one dim LED lit, so User A (GPIO39, which can't wake the chip) can go back with `dir=prev`. Any button press restarts the 60 s.
    Check in MicroPython 1.27 which `esp32.wake_on_ext1` levels the ESP32-S3 supports for active-low buttons. If any-low isn't available, use ext0 for one pin plus ext1, or another way. Record what works in the handoff.
 4. **Leaving the app.** Only sleep while Photos is the active app. Menu ± while awake hands control back to the switcher as usual. With PR #18 (P0), a wake resumes straight into Photos.
 5. **Failures.** If Wi-Fi or the bridge fails, keep the picture that's on the panel, blink the LED bar red, and try again at the next wake. After 3 failed wakes in a row, draw a small status line at the bottom on the next successful refresh ("Bridge unreachable since <time>"). Never leave the panel blank.

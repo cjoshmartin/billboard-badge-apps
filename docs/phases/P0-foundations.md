@@ -8,7 +8,7 @@ Get the second badge running stock firmware with a repeatable way to put Josh's 
 
 1. **Find the right badge.** Only the second badge may be written to (D-5, D-11). With it plugged in, read `machine.unique_id()` and the files on it. Record the id in `tools/badges.local.json` (gitignored), along with how to tell the two badges apart. Every tool that writes to a badge checks this id first and refuses on a mismatch.
 2. **Flash stock firmware** from `firmware/bin/` as `firmware/README.md` describes, if the badge isn't already on it. Confirm the stock apps come up in the switcher.
-3. **Read the panel and battery.** Record `display.supports_grayscale` (B1 or '84, OQ-5) and the battery-sense voltage (is a battery connected? OQ-1) in the handoff.
+3. **Read the panel and battery.** Record `display.supports_grayscale` (B1 or '84, OQ-5) and the battery-sense voltage (the LiPo is not connected yet, D-18) in the handoff.
 4. **Dev loop.** Add `tools/install.py`, run from a project virtualenv with mpremote:
    * copy `firmware/badge/` (main.py, boot.py, lib/, data/, stock apps) to the badge, skipping unchanged files;
    * copy each app listed in `my_apps/apps.txt` from `my_apps/<app>/badge/` into `/apps/` (plus any `/data/` files the app declares);
@@ -30,4 +30,4 @@ Get the second badge running stock firmware with a repeatable way to put Josh's 
 
 ## Josh's touchpoint
 
-Plug the second badge in; say whether it has a battery; fill `secrets/wlan_credentials.json` (the agent makes it from the sample).
+Plug the second badge in (done 2026-12-20; it has the same LiPo, not yet connected, D-18); fill `secrets/wlan_credentials.json` (the agent makes it from the sample).
