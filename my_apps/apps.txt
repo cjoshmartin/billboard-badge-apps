@@ -1,0 +1,3 @@
+# Josh's apps that tools/install.py puts on the badge, one folder name per line.
+# Each lives in my_apps/<name>/badge/*.py (copied to /apps/) and optionally my_apps/<name>/data/.
+hello
