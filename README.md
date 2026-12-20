@@ -21,6 +21,21 @@ python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
 
 The badge starts again in the last app launched from the menu (upstream PR #18). Hold Menu + or Menu − while it boots to get the menu.
 
+## Photo frame bridge
+
+[`bridge/`](bridge/README.md) runs on the Mac mini as a launchd LaunchAgent (port 8765). It reuses photo-screensaver's checks unchanged (a pinned submodule in `bridge/vendor/photo-screensaver`), with the Ollama on the Mac mini and its own pool of cleared photos, and serves each photo as a ready-to-show 960×672 frame. Before serving one it asks Immich again, so people hidden and photos reported anywhere are left out.
+
+```bash
+brew install tesseract
+git submodule update --init bridge/vendor/photo-screensaver
+bridge/install.sh                                              # install or update, and start it
+security add-generic-password -s immich-screensaver -a "$USER" -w   # asks for the Immich API key
+# then set "immich_url": "http://<immich-host>:2283" in ~/.config/badge-photo-bridge/config.json
+curl http://127.0.0.1:8765/health
+```
+
+The Immich key needs `asset.read`, `asset.view`, `person.read`, `face.read`, `tag.read`, `tag.create`, `tag.update` and `tag.asset`. The badge asks for `GET /frame?dir=next|prev|current&panel=b1|84` with the token from the config file, and reports a photo with `POST /report?id=<asset>`, which tags it `Screensaver/Badge` in Immich. The frame format, the API and the settings are in [`bridge/README.md`](bridge/README.md).
+
 The rest of this README is upstream's.
 
 ---

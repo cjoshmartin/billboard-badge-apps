@@ -10,3 +10,6 @@ secrets/*
 !secrets/README.md
 !secrets/*.example.json
 *.local.json
+
+# Phase worktrees
+.worktrees/

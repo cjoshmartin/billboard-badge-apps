@@ -1,0 +1,3 @@
+[submodule "bridge/vendor/photo-screensaver"]
+	path = bridge/vendor/photo-screensaver
+	url = https://github.com/cjoshmartin/photo-screensaver
