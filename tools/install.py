@@ -11,10 +11,19 @@ What goes where:
 * my_apps/<app>/badge/*.py       -> /apps/       for each app named in my_apps/apps.txt
 * my_apps/<app>/data/**          -> /data/       (optional, per app)
 * secrets/<name>.json            -> /data/<name>.json, for the names in SECRETS below
+* /version.json                  what's installed (O1): {"ref", "commit", "dirty", "source": "usb"}
 
 Only files whose sha256 differs are written. Nothing on the badge is deleted
-(the factory image's /data/graphics and /data/gallery aren't in git).
+(the factory image's /data/graphics and /data/gallery aren't in git), except
+/upd/: a USB install ends any update the badge was in the middle of (O1), so
+what you install is what runs, with nothing to roll back to.
 Files the firmware keeps state in (CREATE_ONLY) are written only when missing.
+
+/version.json names the release tag (badge-N) at HEAD when the files installed
+are clean, else the short commit sha (with "-dirty" if they differ from it).
+remote/badge.json's "firmware" line is compared with it: install from a clean
+checkout of the tag the line names, or the badge installs that tag itself at
+its next remote check (remote/RELEASING.md).
 
 It refuses to touch a badge whose chip id isn't the one recorded in
 tools/badges.local.json (gitignored), so the calendar badge is never written to.
@@ -24,7 +33,9 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -39,8 +50,13 @@ CREATE_ONLY = {"/data/panel_config.json", "/data/app_list", "/data/user_apps.py"
 SKIP_NAMES = {"__pycache__", ".DS_Store"}
 
 
-def plan():
-    """{remote path: local path} for everything that belongs on the badge."""
+VERSION = "/version.json"
+UPD = "/upd"
+
+
+def plan(secrets=True):
+    """{remote path: local path} for everything that belongs on the badge.
+    secrets=False: only what's in git (tools/make_manifest.py's starting point)."""
     files = {}
     fw = ROOT / "firmware" / "badge"
     for p in sorted(fw.rglob("*")):
@@ -58,11 +74,35 @@ def plan():
             for p in sorted(data.rglob("*")):
                 if p.is_file() and not (SKIP_NAMES & set(p.parts)):
                     files["/data/" + p.relative_to(data).as_posix()] = p
-    for name in SECRETS:
+    for name in SECRETS if secrets else ():
         p = ROOT / "secrets" / name
         if p.exists():
             files["/data/" + name] = p
     return files
+
+
+def git(*args):
+    try:
+        return subprocess.run(["git", "-C", str(ROOT)] + list(args), capture_output=True, text=True,
+                              timeout=20).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def version_doc(files=None):
+    """/version.json for an install from this checkout (O1): the release tag
+    at HEAD if every file installed is as committed, else the short sha."""
+    files = plan(secrets=False) if files is None else files
+    commit = git("rev-parse", "HEAD")
+    paths = sorted(str(p.relative_to(ROOT)) for p in files.values())
+    dirty = bool(git("status", "--porcelain", "--", *paths)) if paths else False
+    tags = [t for t in git("tag", "--points-at", "HEAD").split() if t]
+    tags.sort(key=lambda t: (not t.startswith("badge-"), t))  # a release tag first
+    if tags and not dirty:
+        ref = tags[0]
+    else:
+        ref = (commit[:12] or "unknown") + ("-dirty" if dirty else "")
+    return {"v": 1, "ref": ref, "commit": commit, "dirty": dirty, "source": "usb"}
 
 
 def apps():
@@ -114,7 +154,16 @@ def main():
                          "Is the calendar badge plugged in?")
 
             files = plan()
-            remote = b.fs_hashes(list(files))
+            ver = version_doc()
+            vpath = Path(tempfile.mkdtemp(prefix="install-ver-")) / "version.json"
+            vpath.write_text(json.dumps(ver, sort_keys=True))
+            files[VERSION] = vpath
+            print(f"version {ver['ref']}" + (" (files differ from the commit)" if ver["dirty"] else ""))
+            remote = b.fs_hashes(list(files) + [UPD + "/state.json"])
+            pending = remote.pop(UPD + "/state.json", None) is not None
+            if pending:
+                print(f"{UPD}/ has an update in progress: " + ("it would be cleared" if args.dry_run
+                                                               else "clearing it"))
             todo = []
             for rpath, lpath in files.items():
                 have = remote.get(rpath)
@@ -123,8 +172,15 @@ def main():
                 if have != sha(lpath):
                     todo.append((rpath, lpath, "new" if have is None else "changed"))
             for rpath, lpath, why in todo:
-                print(f"{why:8} {rpath}  <- {lpath.relative_to(ROOT)}")
-            if not todo:
+                src = "(generated)" if rpath == VERSION else lpath.relative_to(ROOT)
+                print(f"{why:8} {rpath}  <- {src}")
+            if not args.dry_run:
+                try:
+                    b.fs_rm(UPD, recursive=True)  # O1: a USB install ends any remote update
+                    print(f"cleared {UPD}/")
+                except badge.BadgeError:
+                    pass  # there was none
+            if not todo and not pending:
                 print("Up to date.")
                 return
             if args.dry_run:

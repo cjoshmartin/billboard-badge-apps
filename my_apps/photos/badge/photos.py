@@ -6,7 +6,18 @@ Settings: /data/photos.json (from the gitignored secrets/photos.json)
      "awake_s": 60,          awake window after a button wake (D-19)
      "stay_awake": false,    dev: never deep-sleep, run the timer in-process
      "gray": true,           ask for gray (panel=b1) frames if the panel says it can
-     "badge": "photo-frame"} optional: the bridge keeps a per-badge history
+     "badge": "photo-frame", optional: the bridge keeps a per-badge history
+     "led_brightness": 8,    the LED bar, 0..64 (O1)
+     "low_battery": 10,      the "Charge me" level, %
+     "status_label": true,   the "87% · next 3:05 PM" label (S1)
+     "check_every": 1}       read remote/badge.json on every Nth timer wake (O1)
+
+Remote settings and updates (O1): remote/badge.json on GitHub can override
+the settings above except url, token, badge, gray, stay_awake and timeout_s,
+force a clean redraw ("refresh") and install a build ("firmware"). The app
+reads it (apps/_remote.py) right after Wi-Fi, before the frame, on button
+wakes and every check_every-th timer wake. /fwguard.py swaps an update in and
+rolls it back if it doesn't finish 2 wakes; this app's _finish() confirms it.
 
 Wakes (D-8, D-12), see _photos_core.ACTIONS:
     timer                -> GET /frame?dir=next, then sleep straight away
@@ -60,8 +71,15 @@ LOG_FILE = "/data/photos_log.csv"
 CACHE_FILE = "/data/photos_frame.bin"
 NOGRAY_FILE = "/data/photos_nogray"  # written when a gray refresh failed: no more gray
 
+LED_FILE = "/data/photos_led"  # the LED brightness for boot.py (O1); absent = 8
+
+# Remote reads cost REMOTE_COST (measured on the badge, docs/handoffs/O1.md):
+# timer wakes read remote/badge.json every CHECK_EVERY-th time, button wakes always
+CHECK_EVERY = 1
 DEFAULTS = {"interval_s": 3600, "awake_s": 60, "stay_awake": False, "timeout_s": 20,
-            "gray": True, "badge": None}
+            "gray": True, "badge": None, "led_brightness": core.LED_LEVEL,
+            "low_battery": core.LOW_PCT, "status_label": True, "check_every": CHECK_EVERY,
+            "remote_branch": None, "remote_off": False}
 JOIN_TIMEOUT_MS = 15000
 REFRESH_TIMEOUT_MS = 150000  # a mixed refresh takes ~35 s plus its gray passes
 
@@ -102,6 +120,32 @@ def _boot_wake():
     return core.wake_kind(machine.reset_cause(), machine.wake_reason(), status)
 
 
+def _carried_wake(wake):
+    """O1: the first boot of a new version, after fwguard's swap and resets,
+    carries on as the wake that installed it (boot.py's _fw)."""
+    try:
+        import __main__
+
+        fw = __main__._fw
+        if isinstance(fw, dict) and fw.get("wake") in core.ACTIONS:
+            print("Photos: carrying on as the", fw["wake"], "wake that started the update")
+            return fw["wake"]
+    except Exception:
+        pass
+    return wake
+
+
+def _remote():
+    """apps/_remote.py, or None (an install without it, or /fwguard.py missing)."""
+    try:
+        from apps import _remote
+
+        return _remote
+    except Exception as ex:
+        print("Photos: no remote:", ex)
+        return None
+
+
 def _boot_led_ms():
     """When boot.py lit the bar (ticks_ms since boot), or None. boot.py and
     main.py share __main__'s globals."""
@@ -114,7 +158,7 @@ def _boot_led_ms():
 
 
 _release_holds()
-BOOT_WAKE = _boot_wake()
+BOOT_WAKE = _carried_wake(_boot_wake())
 BOOT_LED_MS = _boot_led_ms()
 print("Photos: boot wake", BOOT_WAKE, "LED at", BOOT_LED_MS, "ms")
 
@@ -155,6 +199,7 @@ def rtc_save(d):
 
 
 def load_settings():
+    """The badge's own settings: DEFAULTS and /data/photos.json."""
     s = dict(DEFAULTS)
     try:
         with open(SETTINGS_FILE) as f:
@@ -164,15 +209,56 @@ def load_settings():
     return s
 
 
+def remote_settings(local, ov=None):
+    """The settings in force: the badge's own, with remote/badge.json's
+    overrides on top (the last ones read, unless `ov` is given)."""
+    R = _remote()
+    if R is None:
+        return dict(local)
+    try:
+        return R.effective(local, R.load_cache() if ov is None else ov)
+    except Exception as ex:
+        print("Photos: remote settings:", ex)
+        return dict(local)
+
+
+def write_led_level(level):
+    """boot.py lights the bar before anything is imported: tell it the
+    brightness in a file of its own (absent when it's the default)."""
+    try:
+        level = int(level)
+    except (TypeError, ValueError):
+        level = core.LED_LEVEL
+    try:
+        with open(LED_FILE) as f:
+            have = int(f.read())
+    except (OSError, ValueError):
+        have = core.LED_LEVEL
+    if have == level:
+        return
+    try:
+        if level == core.LED_LEVEL:
+            os.remove(LED_FILE)
+        else:
+            with open(LED_FILE, "w") as f:
+                f.write(str(level))
+    except OSError as ex:
+        print("Photos: led level:", ex)
+
+
 def now_tm(utc_offset=0):
     return time.localtime(time.time() + (utc_offset or 0))
+
+
+def set_rtc(tm):
+    y, mo, d, hh, mm, ss = tm
+    machine.RTC().datetime((y, mo, d, core.weekday(y, mo, d), hh, mm, ss, 0))
 
 
 def set_clock(date_header):
     tm = core.parse_http_date(date_header) if date_header else None
     if tm:
-        y, mo, d, hh, mm, ss = tm
-        machine.RTC().datetime((y, mo, d, core.weekday(y, mo, d), hh, mm, ss, 0))
+        set_rtc(tm)
     return tm is not None
 
 
@@ -354,13 +440,24 @@ async def display_idle():
         await aio.sleep_ms(100)
 
 
-async def blink_fail():
+async def blink_fail(level=core.LED_LEVEL):
     """Three red blinks of the whole bar; ends dark."""
+    color = core.scale(FAIL_COLOR, level)
+    if color is None:
+        return
     for _ in range(3):
-        leds.fill(FAIL_COLOR)
+        leds.fill(color)
         await aio.sleep_ms(200)
         leds.fill((0, 0, 0))
         await aio.sleep_ms(200)
+
+
+async def _feed_watchdog():
+    import fwguard
+
+    while True:
+        fwguard.feed()
+        await aio.sleep(30)
 
 
 # ---------------------------------------------------------------- the app
@@ -372,7 +469,9 @@ class PhotosApp(BaseApp):
         self.sleep_ms = 50
         self.boot_wake = BOOT_WAKE  # used by the first launch after this boot
         self.boot_led_ms = BOOT_LED_MS  # logged by the first fetch after this boot
-        self.settings = dict(DEFAULTS)
+        self.local = dict(DEFAULTS)  # the badge's own settings (/data/photos.json)
+        self.settings = dict(DEFAULTS)  # with remote/badge.json's overrides (O1)
+        self.feeding = False  # O1: feeding fwguard's watchdog after a trial wake finished
         self.task = None
         self.pending = None  # a press while busy: (wake, action), the last one wins
         self.window_until = None  # ticks_ms: end of the awake window, None = sleep when idle
@@ -441,7 +540,9 @@ class PhotosApp(BaseApp):
         # A button still held from the wake mustn't count as a second press
         for b in (UserA, UserB, Boot):
             b.pressed()
-        self.settings = load_settings()
+        self.local = load_settings()
+        self.settings = remote_settings(self.local)
+        self._apply_settings()
         self.pending = None
         self.timer_at = None
         self.wake_at = None
@@ -465,13 +566,19 @@ class PhotosApp(BaseApp):
             return ("boot", "report")
         return None
 
+    def _apply_settings(self):
+        write_led_level(self.settings.get("led_brightness", core.LED_LEVEL))
+
+    def _level(self):
+        return self.settings.get("led_brightness", core.LED_LEVEL)
+
     def _extend_window(self):
         self.window_until = time.ticks_add(time.ticks_ms(), int(self.settings["awake_s"]) * 1000)
 
     # ---- the LED bar
 
     def _flash(self, kind):
-        color = core.press_color(kind)
+        color = core.scale(core.press_color(kind), self._level())
         if color:
             self.flash = (color, time.ticks_add(time.ticks_ms(), core.FLASH_MS))
 
@@ -494,8 +601,9 @@ class PhotosApp(BaseApp):
             return core.progress_frame(color, lit, (now // core.BLINK_MS) % 2 == 0)
         frame = list(DARK)
         busy = self.task is not None and not self.task.done()
-        if self.window_until is not None and not busy:
-            frame[AWAKE_LED] = AWAKE_LED_COLOR
+        awake = core.scale(AWAKE_LED_COLOR, self._level())
+        if self.window_until is not None and not busy and awake:
+            frame[AWAKE_LED] = awake
         return frame
 
     def _leds(self):
@@ -533,11 +641,12 @@ class PhotosApp(BaseApp):
         batt = read_battery()
         if batt:
             row.update(mv=batt["mv"], pct=batt["pct"], usb=batt["usb"])
+        row["fw"] = self._confirm(row)
         log_row(row)
         print("Photos: Menu - wake, opening the app switcher")
 
     def _start(self, wake, action):
-        color = core.press_color(wake)
+        color = core.scale(core.press_color(wake), self._level())
         self.progress = [color, "start", time.ticks_ms()] if color else None
         self.task = aio.create_task(self._cycle(wake, action))
 
@@ -564,7 +673,7 @@ class PhotosApp(BaseApp):
             row.update(mv=batt["mv"], pct=batt["pct"], usb=batt["usb"])
         if self.boot_led_ms is not None:
             row["led_ms"], self.boot_led_ms = self.boot_led_ms, None
-        if core.is_low(batt, st.get("low", False)):
+        if core.is_low(batt, st.get("low", False), self._low_pct()):
             self.progress = None
             row["result"] = "low_battery"
             if not st.get("low_shown"):
@@ -605,6 +714,9 @@ class PhotosApp(BaseApp):
             self._progress("wifi")
             row["rssi"] = await wifi_on()
             row["wifi_ms"] = time.ticks_diff(time.ticks_ms(), t)
+            # O1: remote/badge.json (and an update, which restarts the badge)
+            # before the frame, so its settings apply to this wake
+            self._remote_step(wake, st, batt, row, t_start, off)
             self._progress("download")
             self._leds()  # the download blocks for ~0.4 s: show it first
             t = time.ticks_ms()
@@ -619,10 +731,16 @@ class PhotosApp(BaseApp):
             wifi_off()
 
         if res is not None:
-            if set_clock(res["date"]) and res["utc_offset"] is not None:
-                st["utc_off"] = off = res["utc_offset"]
+            if set_clock(res["date"]):
+                st["clock_at"] = time.time()  # O1: no NTP needed while the bridge answers
+                if res["utc_offset"] is not None:
+                    st["utc_off"] = off = res["utc_offset"]
             mixed = res["mixed"] and panel == "b1"
             st["corner"] = res["corner"]
+            clean = self._refresh_due()
+            if clean:
+                self._progress("refresh")
+                await self._clean_pass(row, True)
             label = self._draw_label(wake, batt, off, res["corner"], row)
             self._progress("refresh")
             t = time.ticks_ms()
@@ -652,6 +770,8 @@ class PhotosApp(BaseApp):
             except Exception as ex:
                 print("Photos: cache:", ex)
             row["fails"] = 0
+            if clean:
+                self._refreshed(row)
         else:
             fails = st.get("fails", 0) + 1
             st["fails"] = row["fails"] = fails
@@ -659,8 +779,18 @@ class PhotosApp(BaseApp):
                 tm = now_tm(off)
                 st["fail_since"] = core.fmt_since(tm) if core.clock_ok(tm) else None
             self.progress = self.flash = self.led_frame = None
-            await blink_fail()
-            if fails >= core.FAILS_FOR_STATUS and not st.get("status_shown"):
+            await blink_fail(self._level())
+            if self._refresh_due() and await self._clean_pass(row, False):
+                # O1: a forced redraw even without the bridge: the last picture
+                if fails >= core.FAILS_FOR_STATUS:
+                    draw_status_line(core.status_line(st.get("fail_since")))
+                    st["status_shown"] = True
+                bottom = core.STATUS_LINE_H if fails >= core.FAILS_FOR_STATUS else 0
+                self._draw_label(wake, batt, off, st.get("corner"), row, bottom)
+                await refresh(bool(st.get("mixed")))
+                row["result"] += " +redrawn"
+                self._refreshed(row)
+            elif fails >= core.FAILS_FOR_STATUS and not st.get("status_shown"):
                 if load_cache():
                     draw_status_line(core.status_line(st.get("fail_since")))
                     self._draw_label(wake, batt, off, st.get("corner"), row, core.STATUS_LINE_H)
@@ -672,6 +802,130 @@ class PhotosApp(BaseApp):
                 else:
                     print("Photos: no cached frame for the status line")
         self._finish(row, st, t_start, off)
+
+    # ---- remote settings and updates (O1)
+
+    def _low_pct(self):
+        try:
+            return int(self.settings.get("low_battery", core.LOW_PCT))
+        except (TypeError, ValueError):
+            return core.LOW_PCT
+
+    def _note(self, row, text):
+        print("Photos: remote:", text)
+        row["rm_note"] = (row["rm_note"] + "; " if row.get("rm_note") else "") + text
+
+    def _remote_step(self, wake, st, batt, row, t_start, off):
+        """Read remote/badge.json if this wake should (check_every, button
+        wakes always), with the clock set first (TLS checks dates), then
+        install a build if its firmware line asks for one: stage it and
+        restart; fwguard.py swaps it in and this same wake carries on in the
+        new version. Never fails the wake: a GitHub that can't be reached
+        keeps the last good file."""
+        R = _remote()
+        if R is None:
+            row["remote"] = "none"
+            return
+        since = st.get("rm_n", 0)
+        if not R.check_due(wake, since, self.settings.get("check_every", CHECK_EVERY)):
+            st["rm_n"] = since + 1
+            row["remote"] = "skip"
+            return
+        t0 = time.ticks_ms()
+        try:
+            if R.clock_needs_ntp(core.clock_ok(time.localtime()), time.time(), st.get("clock_at")):
+                try:
+                    set_rtc(R.utc_tuple(R.ntp_time()))
+                    st["clock_at"] = time.time()
+                    self._note(row, "clock from NTP")
+                except Exception as ex:
+                    self._note(row, "NTP failed: %r" % (ex,))
+            r = R.check(self.local)
+            st["rm_n"] = 0
+            row["remote"] = r["did"]
+            for n in r["notes"]:
+                self._note(row, n)
+            self.settings = R.effective(self.local, r["ov"])
+            self._apply_settings()
+            self._leds()
+            staged, why, notes = R.firmware_step(
+                r["ov"], time.time(), button=wake in core.INTERACTIVE, bat=batt,
+                feed=self._leds, carry={"wake": wake})
+            for n in notes:
+                self._note(row, n)
+            if staged:
+                row["rm_ms"] = time.ticks_diff(time.ticks_ms(), t0)
+                row["result"] = "update " + staged
+                row["fw"] = R.installed_ref()
+                rtc_save(st)
+                row["cycle_ms"] = time.ticks_diff(time.ticks_ms(), t_start)
+                row["uptime_ms"] = time.ticks_ms()
+                row["time"] = core.fmt_iso(now_tm(off))
+                log_row(row)
+                wifi_off()
+                print("Photos: restarting to install", staged)
+                time.sleep_ms(100)
+                machine.reset()
+        except Exception as ex:
+            row["remote"] = "error"
+            self._note(row, repr(ex))
+        row["rm_ms"] = time.ticks_diff(time.ticks_ms(), t0)
+
+    def _refresh_due(self):
+        R = _remote()
+        try:
+            return bool(R and R.refresh_due())
+        except Exception as ex:
+            print("Photos: refresh:", ex)
+            return False
+
+    def _refreshed(self, row):
+        R = _remote()
+        try:
+            if R and R.mark_refreshed():
+                self._note(row, "clean redraw done")
+        except Exception as ex:
+            print("Photos: refresh:", ex)
+
+    async def _clean_pass(self, row, have_frame):
+        """remote/badge.json's "refresh": the panel goes white with a full
+        refresh first (against ghosting), then the picture is drawn as usual.
+        The frame waits in the cache file meanwhile. True if the frame is back
+        in the planes."""
+        try:
+            if have_frame:
+                save_cache()
+            display.clear()
+            await refresh(False)
+            return load_cache()
+        except Exception as ex:
+            self._note(row, "clean redraw: %r" % (ex,))
+            return False
+
+    def _fw_ref(self):
+        R = _remote()
+        try:
+            return R.installed_ref() if R else None
+        except Exception:
+            return None
+
+    def _confirm(self, row):
+        """This wake finished: a new version in its trial is kept (fwguard).
+        Returns the installed ref for the log."""
+        try:
+            import fwguard
+
+            ref = fwguard.confirm()
+            if ref:
+                self._note(row, "fw %s kept: it finished a wake" % ref)
+            if fwguard.WDT is not None and not self.feeding:
+                # The trial's watchdog can't be stopped: feed it until the
+                # next deep sleep (which ends it), whichever app is on screen
+                self.feeding = True
+                aio.create_task(_feed_watchdog())
+        except Exception as ex:
+            print("Photos: confirm:", ex)
+        return self._fw_ref()
 
     # ---- the status label (S1)
 
@@ -701,6 +955,9 @@ class PhotosApp(BaseApp):
         """Draw "87% · next 3:05 PM" into the planes, just before a refresh.
         Sets wake_at (the deep sleep aims for it). Returns (rect, what was
         under it) for core.put(), or None if it couldn't be drawn."""
+        if not self.settings.get("status_label", True):
+            self.wake_at = None  # no time on the panel to aim for: sleep interval_s
+            return None
         try:
             interval = int(self.settings.get("interval_s", 3600))
             awake = int(self.settings.get("awake_s", 60)) if wake in core.INTERACTIVE else 0
@@ -725,6 +982,10 @@ class PhotosApp(BaseApp):
             return None
 
     def _finish(self, row, st, t_start, off):
+        if not str(row.get("result", "")).startswith("error"):
+            row["fw"] = self._confirm(row)  # O1: this version finished a wake
+        else:
+            row["fw"] = self._fw_ref()
         rtc_save(st)
         row["cycle_ms"] = time.ticks_diff(time.ticks_ms(), t_start)
         row.setdefault("uptime_ms", time.ticks_ms())
