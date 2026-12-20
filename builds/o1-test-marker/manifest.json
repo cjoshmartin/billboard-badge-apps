@@ -1,0 +1,213 @@
+{
+ "built": "2026-12-20T17:45:18Z",
+ "bundle": {
+  "path": "bundle.bin",
+  "sha256": "49eb02bdba5e66e42b00b5bab639b3ead11b4e9ac68578379f76782b76b31462",
+  "size": 290425
+ },
+ "commit": "38d2f3b372e7ba4a66a8a21f26d36bc9113c5a9f",
+ "files": [
+  {
+   "path": "/apps/__init__.py",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "size": 0
+  },
+  {
+   "path": "/apps/_photos_core.py",
+   "sha256": "c6547c5272e5089a2c98af8f34c8fa6446e2fbcc60b26221173e5f4b5844f04d",
+   "size": 23481
+  },
+  {
+   "path": "/apps/_remote.py",
+   "sha256": "b61be8a57220d7c263de5d2ac7d035bc110c17982cce725e8bad6769b29d7c36",
+   "size": 27257
+  },
+  {
+   "path": "/apps/base_app.py",
+   "sha256": "21f9d972f4224fffb942b7f919d958f9a5ab3b1b3d1e11ae1a450e7839cb4385",
+   "size": 1328
+  },
+  {
+   "path": "/apps/gallery.py",
+   "sha256": "1255f0b1f9eaf5758b5e2877440fd1f567254ef56a5f7d80024cc51eb6438522",
+   "size": 1133
+  },
+  {
+   "path": "/apps/hello.py",
+   "sha256": "0021dd9a3dc564fe1141fc0b3bba5bae86093e41a9140bfd239770c05d792fb3",
+   "size": 1168
+  },
+  {
+   "path": "/apps/nametag.py",
+   "sha256": "23d19823c06197a4a75540ec751fb89d7eebd23b377c280eabd0491af87c7540",
+   "size": 2218
+  },
+  {
+   "path": "/apps/photos.py",
+   "sha256": "491949c341149e75716253b9406d65f89b51e1f63aed3a5901d3586c0f4c2961",
+   "size": 39422
+  },
+  {
+   "path": "/apps/schedule.py",
+   "sha256": "cdb858130ec8cac0e3560ff7eb996e67c24722e7e9515eaea5061f938d9f403a",
+   "size": 16888
+  },
+  {
+   "path": "/apps/template.py",
+   "sha256": "45850b5b06f3277e7d8cdb289aea3f20fadba8a5cf605f480b6d1c9a960c2a8d",
+   "size": 1246
+  },
+  {
+   "path": "/boot.py",
+   "sha256": "10473a634398e20a37c85ae5887a2360489d017cab0b2a022403e5949632037d",
+   "size": 1995
+  },
+  {
+   "path": "/data/certs/digicert_g2.der",
+   "sha256": "cb3ccbb76031e5e0138f8dd39a23f9de47ffc35e43c1144cea27d46a5ab1cb5f",
+   "size": 914
+  },
+  {
+   "path": "/data/certs/isrg_x1.der",
+   "sha256": "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6",
+   "size": 1391
+  },
+  {
+   "path": "/data/certs/usertrust_rsa.der",
+   "sha256": "e793c9b02fd8aa13e21c31228accb08119643b749c898964b1746d46c3d4cbd2",
+   "size": 1506
+  },
+  {
+   "path": "/data/fonts/OFL.txt",
+   "sha256": "f0122340463de636a8c4b38b766a710740d7854daf86aa014f1d428c70a23d3e",
+   "size": 4392
+  },
+  {
+   "path": "/data/fonts/README.txt",
+   "sha256": "13714bb7fe494fdd8addfcd39f904ca7389ba61e1e4605a2c7d048cc5ef2abcd",
+   "size": 3376
+  },
+  {
+   "path": "/data/fonts/montserrat-14-soft.bin",
+   "sha256": "6082b07dbe2d5a86261e4d96c28280c6ebba9d11e0162cd1f70e805615463b20",
+   "size": 7568
+  },
+  {
+   "path": "/data/fonts/montserrat-16-strong.bin",
+   "sha256": "b4a9368e4dda06a630e13ca1c43545676a66f16d633de1bec243e04ddb5035f0",
+   "size": 8224
+  },
+  {
+   "path": "/data/rendered_luts.py",
+   "sha256": "54a693b64f73e16e22802a9a7b8cae67e8748e36aeda848e6b3afe868230dddb",
+   "size": 10282
+  },
+  {
+   "path": "/data/schedule.csv",
+   "sha256": "e6fbfb27de3bc277cce88da1376e039240630fae901eb45fa9dec2cfbba33edf",
+   "size": 4535
+  },
+  {
+   "path": "/lib/PNGdecoder.py",
+   "sha256": "bea28644cfa8caa25c048a32453f7988f473b26a8c9751c44cff496ef179ef1f",
+   "size": 9948
+  },
+  {
+   "path": "/lib/__init__.py",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "size": 0
+  },
+  {
+   "path": "/lib/app_list.py",
+   "sha256": "e769f032eaac778348654609a39c6e4a37fee38eaf1e58d7a6ead1f340f830f2",
+   "size": 1757
+  },
+  {
+   "path": "/lib/app_switcher.py",
+   "sha256": "98b5d6ad55103ccb1e9960801d5cb5e45c83aea2ee6d85d689fb248b6f4a238f",
+   "size": 7091
+  },
+  {
+   "path": "/lib/base_app.py",
+   "sha256": "7e2ca23929ba52f534fc2a5986c4764b1af414d0dd8fb8e9d2c43a0956dfc7a8",
+   "size": 1297
+  },
+  {
+   "path": "/lib/binfont.py",
+   "sha256": "51c38ce360fa4de8c39012d6492613b344d525afd4a6fc175d89506f82daf6f4",
+   "size": 19747
+  },
+  {
+   "path": "/lib/board.py",
+   "sha256": "ef7cb5ad77ff4b0fec6d58a42dc09a13e01c3368a5d11169805e5b92c2fd0322",
+   "size": 819
+  },
+  {
+   "path": "/lib/button.py",
+   "sha256": "6b99a2fd96005d63f5970fcd9a7c68a8a343a1d6b9db336cfc622103a486b195",
+   "size": 2366
+  },
+  {
+   "path": "/lib/epd.py",
+   "sha256": "26d7d18a3db56bb5304dd697c884915e9d0877f92624b94c97517ac32075634c",
+   "size": 25101
+  },
+  {
+   "path": "/lib/epd_grayscale.py",
+   "sha256": "0b2148563776f1d3f4a477725b89500acfffe4494913c24ebd170f73fc5f95c9",
+   "size": 12307
+  },
+  {
+   "path": "/lib/epd_partial.py",
+   "sha256": "36462cac81884f7e7811005d3775bd16d0eceb699fb8dc67f7fad636eafcd130",
+   "size": 19799
+  },
+  {
+   "path": "/lib/json_configs.py",
+   "sha256": "54f40bcf4a25a61511566918b162bc9f78bffa11d24c2bc6817e5c4b66f4b939",
+   "size": 681
+  },
+  {
+   "path": "/lib/large_png.py",
+   "sha256": "0b4c4fc730b6309501b50704faf716ce78de8481ace74e971ecdbb9e3c058e5b",
+   "size": 7163
+  },
+  {
+   "path": "/lib/led_bar.py",
+   "sha256": "632226057b7345ac09c01b53a5c951797965179dcceec6fbbc1bdf88b70d7074",
+   "size": 9455
+  },
+  {
+   "path": "/lib/presence.py",
+   "sha256": "33d439d448da5ceb2121826ff5d3ad82dc5fdc021a65bc24594aa83a5703f5e8",
+   "size": 6845
+  },
+  {
+   "path": "/lib/sao.py",
+   "sha256": "d84348d5b1fb40b5dc6627c30a59a80607120f64438886ca7c3bf85a7dcd1655",
+   "size": 1333
+  },
+  {
+   "path": "/lib/smooth_text.py",
+   "sha256": "d27635aa6d96fc412204923afeeeecdc9c3e673d14e5ee1fd6e81a00551d0d72",
+   "size": 2523
+  },
+  {
+   "path": "/lib/zlib.py",
+   "sha256": "68f14991d8b40ef0137d2f43b4d8766e6c2b98e9eb51c48b4487e22399b5d353",
+   "size": 1040
+  },
+  {
+   "path": "/main.py",
+   "sha256": "ba20f5960b27a841c4567bf504d1170114990612f4dbcaede34ee491eedb2aee",
+   "size": 2706
+  },
+  {
+   "path": "/version.json",
+   "sha256": "2474e6664b490a8ff3841576c6b24db67ada66599574fb4d06083f5715dd41bc",
+   "size": 123
+  }
+ ],
+ "ref": "o1-test-marker",
+ "v": 1
+}
