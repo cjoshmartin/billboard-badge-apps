@@ -191,3 +191,25 @@ def test_install_plan_without_secrets():
     files = install.plan(secrets=False)
     assert "/fwguard.py" in files  # USB installs the guard; builds never carry it
     assert "/apps/_remote.py" in files and "/data/certs/isrg_x1.der" in files
+
+
+def test_photos_log_sums_up_the_remote_file():
+    import io
+
+    import photos_log
+
+    rows = [{"time": "2026-12-21T0%d:00:04" % i, "wake": "timer", "action": "next", "result": "ok",
+             "remote": r, "rm_ms": ms, "fw": fw, "rm_note": note}
+            for i, (r, ms, fw, note) in enumerate([
+                ("same", 1200, "abc123", ""), ("skip", None, "abc123", ""),
+                ("changed", 1400, "abc123", "interval_s None->1800"),
+                ("failed", 15000, "badge-2", "fetch: OSError(113)")])]
+    rows.append(dict(rows[0], result="update badge-2", remote="same"))
+    text = core.LOG_HEADER + "".join(core.csv_line(r) for r in rows)
+    out = io.StringIO()
+    photos_log.report(photos_log.parse(text), out=out)
+    s = out.getvalue()
+    assert "remote file: 4 reads (changed 1, failed 1, same 2), 1 wakes skipped it, 1.2 s each" in s
+    assert "versions run, oldest first: abc123 -> badge-2 -> abc123" in s
+    assert "interval_s None->1800" in s
+    assert photos_log.ok(photos_log.parse(text)[-1])  # an update wake isn't a failure

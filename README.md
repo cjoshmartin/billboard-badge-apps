@@ -21,7 +21,19 @@ python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
 
 `firmware/badge/main.py` has one change from upstream's: a wake from deep sleep isn't counted as a boot, so it doesn't bump `/data/panel_config.json`'s `load_counter` (a flash write each hourly wake) and never shows the counter's splash screens. A reset or power-on still counts.
 
-`firmware/badge/boot.py` has one addition: when a button (User B, BOOT or Menu −) wakes the badge from deep sleep, it lights the LED bar in that button's colour straight away, before `main.py`'s ~5 s of imports (Photos' press feedback, below). Timer wakes and resets don't touch the LEDs.
+`firmware/badge/boot.py` has two additions. Its first lines are the update guard (below), which costs one `os.stat()` when no update is pending. Then, when a button (User B, BOOT or Menu −) wakes the badge from deep sleep, it lights the LED bar in that button's colour straight away, before `main.py`'s ~5 s of imports (Photos' press feedback, below). Timer wakes and resets don't touch the LEDs.
+
+`install.py` also writes `/version.json` (the `badge-N` tag at HEAD if the files are clean, else the short commit sha) and clears `/upd/`, so a USB install ends any update the badge was in the middle of.
+
+## Remote settings and updates (from GitHub)
+
+Josh changes the badge from his phone by editing [`remote/badge.json`](remote/README.md) on `main`, as on the calendar badge. The Photos app reads it after Wi-Fi joins, on every button wake and every `check_every`-th hourly wake (every wake by default; about a second a read, by the calendar badge's measurement on the same hardware), over HTTPS with GitHub's certificate checked against pinned roots.
+
+* **Settings:** `interval_s`, `awake_s`, `led_brightness`, `low_battery`, `status_label`, `check_every`. A key in the file wins over the badge's own `/data/photos.json`; take it out and the badge's value is back. The Wi-Fi and the bridge's address and token never come from this public file.
+* **`"refresh"`:** a new value gives one clean redraw (white, then the picture).
+* **`"firmware"`: updates.** Tag a release `badge-N` on `main`; the [`badge-build`](.github/workflows/badge-build.yml) workflow builds it onto the `badge-builds` branch ([`tools/make_manifest.py`](tools/make_manifest.py)); point the line at the tag. The badge downloads it, checks every file's sha256, and [`fwguard.py`](firmware/badge/fwguard.py) swaps it in at the next boot. If the new version doesn't finish two wakes, the third boot puts the old one back by itself. A merge to `main` alone never changes the badge. Steps: [`remote/RELEASING.md`](remote/RELEASING.md).
+
+An update replaces `/lib`, `/apps`, the fonts and certificates, `main.py`, `boot.py` and two data files, never the settings, Wi-Fi, logs, stock art or `fwguard.py` (USB only). The phase brief is [`docs/phases/O1-ota-updates.md`](docs/phases/O1-ota-updates.md).
 
 The badge starts again in the last app launched from the menu (upstream PR #18). Hold Menu + or Menu − while it boots to get the menu.
 

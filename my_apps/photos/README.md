@@ -24,7 +24,7 @@ A press gets an answer on the 8-LED bar at once, long before the picture changes
 3. **Done:** the bar goes dark when the picture is up. Then the rightmost LED glows dim blue for the 60 s it stays awake.
 4. **Failed:** three red blinks of the whole bar, then dark (the picture stays).
 
-The timer wake lights nothing of its own (battery): the only light is the display driver's red blink on the leftmost LED during the refresh, as before. The bar is always dark before deep sleep. Brightness is low (at most 8 of 255 per colour).
+The timer wake lights nothing of its own (battery): the only light is the display driver's red blink on the leftmost LED during the refresh, as before. The bar is always dark before deep sleep. Brightness is low (at most 8 of 255 per colour), and the `led_brightness` setting scales it (local or from `remote/badge.json`; 0 turns the bar off).
 
 It only sleeps while Photos is the app on screen. Leave it with Menu + or Menu −, and the other apps work as usual. After a deep-sleep wake or a reset the badge starts in Photos again (the app switcher resumes the last app launched from the menu).
 
@@ -67,20 +67,39 @@ Every picture gets a label in one corner, black text on a white box, about 4 mm 
 | `badge` | none | A name: the bridge keeps a history per badge for "previous" |
 | `stay_awake` | false | Development: never deep-sleep; the timer runs in the app instead |
 | `timeout_s` | 20 | Socket timeout for one bridge call |
+| `led_brightness` | 8 | The LED bar's brightness, 0 to 64 (8 = the colours below as they are; 0 = never lit) |
+| `low_battery` | 10 | The "Charge me" level, %; back to normal 5 % above it |
+| `status_label` | true | The `87% · next 3:05 PM` label |
+| `check_every` | 1 | Read `remote/badge.json` on every Nth timer wake (button wakes always read it) |
+| `remote_branch` | `main` | Development: read `remote/badge.json` from this branch instead |
+| `remote_off` | false | Development: don't read `remote/badge.json` at all |
 
 Wi-Fi comes from `/data/wlan_credentials.json` (the `http_poller` format, see [`secrets/`](../../secrets/README.md)).
+
+**[`remote/badge.json`](../../remote/README.md) on GitHub overrides** `interval_s`, `awake_s`, `led_brightness`, `low_battery`, `status_label` and `check_every` while it has the key (take the key out and the value here is back), and never the others. See below.
+
+## Remote settings and updates (from GitHub)
+
+Josh edits [`remote/badge.json`](../../remote/README.md) on `main` from his phone. The app reads it right after Wi-Fi joins and before it downloads the frame, on every button wake and on every `check_every`-th timer wake, so a change applies to that wake's photo. Reading it costs about a second (the calendar badge measured a median of 1.3 s for the same read on the same hardware; this badge's figure is in the O1 handoff once measured). It's a small HTTPS GET from raw.githubusercontent.com, with GitHub's certificate checked against roots pinned in `/data/certs/`. TLS needs the date: the clock comes from the bridge's `Date` as before, and from NTP when it was never set or the bridge hasn't set it for 6 h (away from home). A file that's missing, broken or out of reach changes nothing: the last good one (`/data/remote.json`) stays in force, and the wake carries on.
+
+* **Settings:** the keys above. Applied in memory for each wake; `/data/photos.json` is never written.
+* **`"refresh"`:** a new value makes that wake redraw cleanly: the panel goes white with a full refresh, then the picture (the frame waits in the cache file meanwhile). Without the bridge it redraws the last picture. Once per value; it costs one extra refresh (~35 s).
+* **`"firmware"`:** a release tag (see [`remote/RELEASING.md`](../../remote/RELEASING.md)). When it differs from `/version.json`, the app downloads the build from the `badge-builds` branch into `/upd/new/`, checks every file's sha256, writes `/upd/state.json` and restarts. `/fwguard.py`, run by the first lines of `boot.py`, swaps the new files in and restarts again; this same wake then carries on in the new version (a timer wake stays a timer wake, a User B press still gets its next photo). The new version is on trial: a 5-minute watchdog runs, and the app's `_finish()` keeps it once a wake finishes. If two boots in a row don't get there, the third puts the old version back and that tag isn't tried again until the line changes. An install needs the battery over 20 % (or USB); a failed download is retried a day later, or at the next button wake.
+
+`tools/install.py` (USB) records what it installed in `/version.json` and clears `/upd/`. The log's last columns say what happened on each wake: `remote`, `rm_ms`, `fw`, `rm_note`.
 
 ## The log
 
 `/data/photos_log.csv`, one line per fetch (each wake or press), the last ~500 kept:
 
-`time, wake, action, result, photo, mixed, mv, pct, usb, start_ms, wifi_ms, dl_ms, refresh_ms, cycle_ms, uptime_ms, fails, rssi, led_ms, next`
+`time, wake, action, result, photo, mixed, mv, pct, usb, start_ms, wifi_ms, dl_ms, refresh_ms, cycle_ms, uptime_ms, fails, rssi, led_ms, next, remote, rm_ms, fw, rm_note`
 
-(`led_ms` came with F1, `next` with S1. The first line logged after such an update rewrites the header; older lines just lack the column.)
+(`led_ms` came with F1, `next` with S1, the last four with O1. The first line logged after such an update rewrites the header; older lines just lack the column.)
 
 * `time` is the Mac mini's local time: the badge sets its RTC from each response's `Date` and the bridge's `X-Utc-Offset`. Lines before the first good fetch after a power loss read 2000-01-01.
 * `wake`: `timer`, `b`, `a`, `boot`, `menu_minus`, `reset`, `power_on`, `menu` (launched from the app menu). `mv` is the regulator input, read before Wi-Fi (GPIO14 is on ADC2); `usb` is 1 on USB power, and then `pct` is empty.
 * `next` is the timer wake the status label drawn in that cycle shows (local time, to the minute); empty when no label was drawn.
+* `remote` is what reading `remote/badge.json` did: `same`, `changed`, `skip` (not this wake: `check_every`), `missing` (404), `failed` (no network, TLS), `bad_json`, `ignored` (not v1), `off`. `rm_ms` is how long that took (with NTP and an update download when there was one). `fw` is the version installed (`/version.json`'s ref). `rm_note` lists the changes (`interval_s None->7200`), ignored values and firmware events (`fw o1-test-x staged`, `fw ok …`, `fw rolled_back …`). A wake that installed an update logs `result` `update <ref>`, and the new version logs the rest of the wake on the next line.
 * `start_ms` is how long after the wake the app started; `uptime_ms` is when the picture was done; `led_ms` is when `boot.py` lit the LED bar after a button wake (all in ms since boot, which leaves out the ROM bootloader's part).
 
 [`tools/photos_log.py`](../../tools/photos_log.py) reads it off the badge and sums it up: the wakes, the failures, and for the latest stint on battery (the lines since it last logged USB power) any missed hourly wake and the % drop per day; then the awake time per wake and how long a charge lasts (from that voltage drop, once there's half a day and a 1 % drop, and from the datasheets). The badge must be on USB; it waits for the next wake (press User B to wake it now), stops that wake before its refresh, reads the file, keeps a copy in `~/.cache/badge-photos/logs/`, and resets the badge, which shows the current photo again and sleeps a minute later.
@@ -113,5 +132,6 @@ An estimate from the datasheets, not yet a measurement (no current meter). Measu
 * **Wake pins.** `esp32.wake_on_ext1([GPIO0, 15, 16], esp32.WAKEUP_ALL_LOW)`. On the ESP32-S3 that level is ESP-IDF's `ESP_EXT1_WAKEUP_ANY_LOW` (the S3 has no all-low mode), so any one button wakes it. None of the three has an external pull-up, and the RTC pads' own pulls are off, so the app turns the RTC pull-ups on by register before sleeping (the calendar badge's fix for GPIO15).
 * **Status label** (`_photos_core.py`: `predict_wake`, `sleep_for_s`, `status_text`, `draw_label`): the glyphs are MicroPython's own 8×8 font (the one `framebuf.text()` uses), copied for just the characters the label needs and drawn proportionally (each letter trimmed to its ink) straight into the bytearrays, so the Mac tests draw exactly what the badge draws.
 * **Frames** are the panel's two 1-bit planes (D-14), read from the socket straight into `display._framebuffer_black` and `_framebuffer_red`; `display.update(mixed=…)` follows the `X-Mixed` header.
-* **LED feedback.** `boot.py` reads the same ext1 status register and lights the bar with `neopixel` on GPIO38 (releasing the hold Photos put on that pin), and leaves `BOOT_LED = (ticks_ms, colour)` in `__main__` for the log. The app draws the progress bar itself; while it does, it stands in for the display driver's refresh blink (an instance attribute on `display`, so `lib/` is unchanged). The colours and steps are in `_photos_core.py` (`PRESS_COLORS`, `progress_lit`), tested on the Mac.
+* **LED feedback.** `boot.py` reads the same ext1 status register and lights the bar with `neopixel` on GPIO38 (releasing the hold Photos put on that pin), and leaves `BOOT_LED = (ticks_ms, colour)` in `__main__` for the log. It scales the colour by `/data/photos_led` (the `led_brightness` setting, which the app writes there when it isn't 8), the same way as `_photos_core.scale()`.
+* **Remote and updates.** `badge/_remote.py` (to `/apps/_remote.py`) reads the file, decides and stages updates; `firmware/badge/fwguard.py` (to `/fwguard.py`, USB only) swaps and rolls back. Ported from the calendar badge's C1; tested on the Mac (`tests/test_o1_*.py`), including a power cut before every filesystem step. The app draws the progress bar itself; while it does, it stands in for the display driver's refresh blink (an instance attribute on `display`, so `lib/` is unchanged). The colours and steps are in `_photos_core.py` (`PRESS_COLORS`, `progress_lit`), tested on the Mac.
 * **Before sleeping** Wi-Fi is off, the LEDs are off, and the status LED, LED data line and panel power enable (GPIO48) are held low through sleep. The display driver has already powered the panel's DC/DC down at the end of the refresh.
