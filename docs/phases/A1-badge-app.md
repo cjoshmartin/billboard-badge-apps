@@ -29,8 +29,8 @@ B1 is built at the same time, so work against a **stub frame server**: add `brid
 
 ## Acceptance
 
-- [ ] Against the stub server: timer wake (short test interval), B, BOOT, Menu − and A (in the awake window) each do what the table says, checked on the panel and in the log
-- [ ] Bridge stopped: the picture stays and the log shows retries; after 3 failures the status line appears
-- [ ] After `machine.reset()` and after a deep-sleep wake, the badge comes back into Photos
-- [ ] Other apps still work, and Photos never sleeps while another app is active
-- [ ] Log lines show the voltage on every wake
+- [ ] Against the stub server: timer wake (short test interval), B, BOOT, Menu − and A (in the awake window) each do what the table says, checked on the panel and in the log *(A1: verified in the log with simulated presses; real presses and a look at the panel are in Josh's touchpoint, see the handoff)*
+- [x] Bridge stopped: the picture stays and the log shows retries; after 3 failures the status line appears
+- [x] After `machine.reset()` and after a deep-sleep wake, the badge comes back into Photos
+- [x] Other apps still work, and Photos never sleeps while another app is active
+- [x] Log lines show the voltage on every wake

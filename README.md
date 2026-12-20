@@ -3,7 +3,7 @@
 Josh's copy of the [Hackaday Supercon 2026 Billboard Badge](https://github.com/Hack-a-Day/2026-Billboard_Badge). It keeps the **stock firmware and app switcher** (Menu +/− to pick, User A/B to launch) and adds Josh's own apps, so the badge can switch between them.
 
 * Josh's apps live in `my_apps/<app>/`. `user_apps/` and `firmware/badge/apps/` stay as upstream has them, so upstream changes merge cleanly (`git fetch upstream`).
-* **Installed apps:** the stock ones (Sat Talks, Sun Talks, Workshops, Gallery, Nametag) and [Hello](my_apps/hello/), the starter app. See [`my_apps/`](my_apps/README.md) to make a new one.
+* **Installed apps:** the stock ones (Sat Talks, Sun Talks, Workshops, Gallery, Nametag), [Hello](my_apps/hello/) (the starter app) and [Photos](my_apps/photos/) (the photo frame, below). See [`my_apps/`](my_apps/README.md) to make a new one.
 * **In progress: Photos**, a photo frame that shows a vetted photo from Immich every hour, ported from [photo-screensaver](https://github.com/cjoshmartin/photo-screensaver). A bridge on a Mac picks and converts the photos, and the badge sleeps on battery between them. See the [plan](docs/photo-frame-plan.md) and its [phases](docs/phases/README.md).
 
 ## Putting it on the badge
@@ -20,6 +20,19 @@ python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
 `install.py` copies `firmware/badge/` and the apps listed in [`my_apps/apps.txt`](my_apps/apps.txt), plus any gitignored files in [`secrets/`](secrets/README.md) (for example Wi-Fi). It only writes files that changed, and it refuses any badge but the recorded one. `tools/badge.py` gives a REPL-level toolbox (`ls`, `run -c`, `put`, `reset --follow`) and shares a lock with other tools using the same USB port.
 
 The badge starts again in the last app launched from the menu (upstream PR #18). Hold Menu + or Menu − while it boots to get the menu.
+
+## Photos app
+
+[`my_apps/photos/`](my_apps/photos/README.md) wakes every hour, fetches the next frame from the bridge on the Mac mini, shows it and goes back to deep sleep. It sleeps only while it's the app on screen.
+
+| Button | What it does |
+|---|---|
+| User B | Wakes it; next photo |
+| BOOT | Wakes it; reports this photo (never shown again) and shows the next |
+| User A | Previous photo, in the 60 s it stays awake after a button wake (it can't wake the chip) |
+| Menu − | Wakes it into the app menu |
+
+After a button wake it stays awake 60 s with one dim LED lit; every press restarts that. If Wi-Fi or the bridge fails it keeps the picture and blinks the LED bar red; after three failed wakes in a row it adds "Bridge unreachable since …" along the bottom. Under 10 % battery it shows "Charge me" and only the buttons wake it. Settings go in the gitignored `secrets/photos.json` ([example](secrets/photos.example.json)); each wake is logged to `/data/photos_log.csv`. For testing without the bridge, `bridge/stub_server.py` serves synthetic frames.
 
 ## Photo frame bridge
 
