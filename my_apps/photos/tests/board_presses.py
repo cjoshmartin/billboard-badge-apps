@@ -17,6 +17,12 @@ menu buttons. When the app's awake window runs out it deep-sleeps for real
 
 FAKE_BATTERY replaces the battery reading; FAKE_SLEEP stops where it would
 deep-sleep instead (the pins it held stay held until the next reset).
+
+TRACE_LEDS prints the LED bar every time it changes (F1: you can't see the
+LEDs from here): "[leds] <ms since start> r.g.b:r.g.b:..." for the 8 LEDs, left
+to right. SETTINGS replaces keys of /data/photos.json for this run, for example
+{"url": "http://<mac-lan-ip>:8766"} to fetch from bridge/stub_server.py, so a
+BOOT press reports a synthetic frame instead of a real photo.
 """
 
 import asyncio as aio
@@ -33,9 +39,34 @@ WAKE = "b"
 PRESSES = ((55, 39),)
 FAKE_BATTERY = None  # e.g. {"mv": 3650, "pct": 4, "usb": False} to try "Charge me"
 FAKE_SLEEP = False  # True: stop where it would deep-sleep (then tools/badge.py fbdump)
+TRACE_LEDS = False  # True: print the LED bar whenever it changes
+SETTINGS = {}  # e.g. {"url": "http://<mac-lan-ip>:8766", "stay_awake": False}
 
 from apps import photos
 
+if TRACE_LEDS:
+    _np = leds.leds
+    _np_write = _np.write
+    _t0 = time.ticks_ms()
+    _last = [None]
+
+    def _traced_write():
+        _np_write()
+        now = str(leds)
+        if now != _last[0]:
+            _last[0] = now
+            print("[leds] %6d %s" % (time.ticks_diff(time.ticks_ms(), _t0), now))
+
+    _np.write = _traced_write
+if SETTINGS:
+    _load_settings = photos.load_settings
+
+    def _settings():
+        s = _load_settings()
+        s.update(SETTINGS)
+        return s
+
+    photos.load_settings = _settings
 if FAKE_BATTERY is not None:
     photos.read_battery = lambda: FAKE_BATTERY
 if FAKE_SLEEP:

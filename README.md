@@ -21,20 +21,24 @@ python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
 
 `firmware/badge/main.py` has one change from upstream's: a wake from deep sleep isn't counted as a boot, so it doesn't bump `/data/panel_config.json`'s `load_counter` (a flash write each hourly wake) and never shows the counter's splash screens. A reset or power-on still counts.
 
+`firmware/badge/boot.py` has one addition: when a button (User B, BOOT or Menu −) wakes the badge from deep sleep, it lights the LED bar in that button's colour straight away, before `main.py`'s ~5 s of imports (Photos' press feedback, below). Timer wakes and resets don't touch the LEDs.
+
 The badge starts again in the last app launched from the menu (upstream PR #18). Hold Menu + or Menu − while it boots to get the menu.
 
 ## Photos app
 
 [`my_apps/photos/`](my_apps/photos/README.md) wakes every hour, fetches the next frame from the bridge on the Mac mini, shows it and goes back to deep sleep. It sleeps only while it's the app on screen.
 
-| Button | What it does |
-|---|---|
-| User B | Wakes it; next photo |
-| BOOT | Wakes it; reports this photo (never shown again) and shows the next |
-| User A | Previous photo, in the 60 s it stays awake after a button wake (it can't wake the chip) |
-| Menu − | Wakes it into the app menu |
+| Button | What it does | LED bar |
+|---|---|---|
+| User B | Wakes it; next photo | Green |
+| BOOT | Wakes it; reports this photo (never shown again) and shows the next | Red |
+| User A | Previous photo, in the 60 s it stays awake after a button wake (it can't wake the chip) | Blue |
+| Menu − | Wakes it into the app menu | White, then the menu's own LEDs |
 
-After a button wake it stays awake 60 s with one dim LED lit; every press restarts that. If Wi-Fi or the bridge fails it keeps the picture and blinks the LED bar red; after three failed wakes in a row it adds "Bridge unreachable since …" along the bottom. Under 10 % battery it shows "Charge me" and only the buttons wake it. Settings go in the gitignored `secrets/photos.json` ([example](secrets/photos.example.json)); each wake is logged to `/data/photos_log.csv`, in the Mac mini's local time (the bridge sends its UTC offset). `tools/photos_log.py` reads that log off the badge and sums it up, with a battery estimate. For testing without the bridge, `bridge/stub_server.py` serves synthetic frames.
+**LED bar:** about 0.7 s after a press wakes it (measured), the whole bar lights in the button's colour. It then becomes a progress bar in that colour: one LED while it starts, two while it joins Wi-Fi, three while it downloads, then four to all eight across the ~35 s e-paper refresh, the last lit LED blinking. When the picture is up the bar goes dark. A press while it's awake flashes the whole bar in its colour first, then shows the same progress; a press while it's still busy flashes, and its own progress follows once the current picture is up. The hourly timer wake lights nothing of its own (only the display driver's blink during the refresh).
+
+After a button wake it stays awake 60 s with one dim blue LED lit (the rightmost); every press restarts that. If Wi-Fi or the bridge fails it keeps the picture and blinks the LED bar red; after three failed wakes in a row it adds "Bridge unreachable since …" along the bottom. Under 10 % battery it shows "Charge me" and only the buttons wake it. Settings go in the gitignored `secrets/photos.json` ([example](secrets/photos.example.json)); each wake is logged to `/data/photos_log.csv`, in the Mac mini's local time (the bridge sends its UTC offset). `tools/photos_log.py` reads that log off the badge and sums it up, with a battery estimate. For testing without the bridge, `bridge/stub_server.py` serves synthetic frames.
 
 **Battery (1800 mAh 505060 LiPo on J1), estimated, not yet measured.** A timer wake is awake about 46 s (measured: Wi-Fi ~3.5 s, download under 2 s, a 34.5 s refresh). From the datasheets (no current meter, as for the calendar), that's about 40 mAh a day, so **about 41 days a charge (31 to 53)**. If the 8 WS2812B LEDs idle at 2 to 8 mA in deep sleep, as such parts often do, it's **7 to 19 days**, and that unknown is the biggest one. Each button press from sleep adds about 3 mAh. A day on battery, read with `tools/photos_log.py`, turns this into a real figure from the voltage drop.
 

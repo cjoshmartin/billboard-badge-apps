@@ -16,6 +16,13 @@ Wakes (D-8, D-12), see _photos_core.ACTIONS:
     Menu - (GPIO15)      -> the app switcher's menu, no sleep
 User A (GPIO39) and Menu + (GPIO40) aren't RTC pins and can't wake the chip.
 
+LED bar (F1): boot.py lights it in the waking button's colour (B green, BOOT
+red, Menu - white) about 0.7 s after the press. This app then turns it
+into a progress bar in that colour (1 LED at the start, 2 joining Wi-Fi, 3
+downloading, then 4 to 8 across the refresh) and turns it off when the picture
+is up. A press while awake flashes the whole bar in its colour (A blue) first.
+Timer wakes keep the driver's own refresh blink.
+
 Deep sleep only happens from this app's arun(), so only while Photos is the
 active app. A failure keeps the picture, blinks the LED bar red and tries again
 at the next wake; on the 3rd failure in a row the last frame (cached in
@@ -61,6 +68,8 @@ HELD_PINS = (STATUS_LED_PIN, LED_DATA_PIN, EPD_PWR_PIN)
 AWAKE_LED = NUM_LEDS - 1
 AWAKE_LED_COLOR = (0, 0, 3)
 FAIL_COLOR = (8, 0, 0)
+LED_REWRITE_MS = 1000  # rewrite a lit bar this often: the display driver clears it
+DARK = [core.OFF] * NUM_LEDS
 
 RTC_MAX = 2048
 
@@ -87,9 +96,36 @@ def _boot_wake():
     return core.wake_kind(machine.reset_cause(), machine.wake_reason(), status)
 
 
+def _boot_led_ms():
+    """When boot.py lit the bar (ticks_ms since boot), or None. boot.py and
+    main.py share __main__'s globals."""
+    try:
+        import __main__
+
+        return __main__.BOOT_LED[0]
+    except Exception:
+        return None
+
+
 _release_holds()
 BOOT_WAKE = _boot_wake()
-print("Photos: boot wake", BOOT_WAKE)
+BOOT_LED_MS = _boot_led_ms()
+print("Photos: boot wake", BOOT_WAKE, "LED at", BOOT_LED_MS, "ms")
+
+# While Photos shows its own progress, the display driver's refresh blink (LED
+# 0, red) would fight it: run() starts self._blink_red_while_refreshing() for
+# every refresh, so an instance attribute takes its place. Other refreshes
+# (timer wakes, other apps) still get the driver's blink. lib/ is unchanged.
+_APP = None
+_driver_blink = display._blink_red_while_refreshing
+
+
+async def _refresh_blink():
+    if _APP is None or _APP.progress is None:
+        await _driver_blink()
+
+
+display._blink_red_while_refreshing = _refresh_blink
 
 
 # ---------------------------------------------------------------- state
@@ -156,14 +192,17 @@ def log_row(row):
             size = -1
         if size < 0:
             with open(LOG_FILE, "w") as f:
-                f.write(",".join(core.LOG_FIELDS) + "\n")
-        elif size > core.LOG_TRIM_BYTES:
+                f.write(core.LOG_HEADER)
+        else:
             with open(LOG_FILE) as f:
-                lines = f.readlines()
-            with open(LOG_FILE, "w") as f:
-                for line in core.keep_last(lines):
-                    f.write(line)
-            del lines
+                old_header = f.readline() != core.LOG_HEADER
+            if old_header or size > core.LOG_TRIM_BYTES:
+                with open(LOG_FILE) as f:
+                    lines = f.readlines()
+                with open(LOG_FILE, "w") as f:
+                    for line in core.keep_last(core.with_header(lines)):
+                        f.write(line)
+                del lines
         with open(LOG_FILE, "a") as f:
             f.write(core.csv_line(row))
     except Exception as ex:
@@ -310,6 +349,7 @@ async def display_idle():
 
 
 async def blink_fail():
+    """Three red blinks of the whole bar; ends dark."""
     for _ in range(3):
         leds.fill(FAIL_COLOR)
         await aio.sleep_ms(200)
@@ -325,13 +365,20 @@ class PhotosApp(BaseApp):
         super().__init__("Photos")
         self.sleep_ms = 50
         self.boot_wake = BOOT_WAKE  # used by the first launch after this boot
+        self.boot_led_ms = BOOT_LED_MS  # logged by the first fetch after this boot
         self.settings = dict(DEFAULTS)
         self.task = None
         self.pending = None  # a press while busy: (wake, action), the last one wins
         self.window_until = None  # ticks_ms: end of the awake window, None = sleep when idle
         self.timer_at = None  # stay_awake only: ticks_ms of the in-process "timer wake"
         self.no_timer = False  # low battery: sleep until a button
-        self.led_lit = 0
+        # LED bar feedback (F1): [colour, step, ticks the step began] or None
+        self.progress = None
+        self.flash = None  # (colour, ticks_ms until): a press while awake
+        self.led_frame = None  # what this app last wrote to the bar
+        self.led_at = 0
+        global _APP
+        _APP = self
 
     # ---- the loop the switcher calls while Photos is active
 
@@ -347,9 +394,13 @@ class PhotosApp(BaseApp):
     async def _step(self):
         if self.launched:
             self._on_launch()
+            self._leds()
             return
         press = self._press()
         busy = self.task is not None and not self.task.done()
+        if press:
+            self._flash(press[0])
+        self._leds()
         if press:
             self._extend_window()
             if busy:
@@ -365,10 +416,9 @@ class PhotosApp(BaseApp):
             return
         if self.window_until is not None:
             if time.ticks_diff(self.window_until, time.ticks_ms()) > 0:
-                self._awake_led(True)
                 return
             self.window_until = None
-            self._awake_led(False)
+            self._leds()
         if self.settings.get("stay_awake"):
             if self.timer_at is None:
                 self.timer_at = time.ticks_add(time.ticks_ms(), int(self.settings["interval_s"]) * 1000)
@@ -387,6 +437,7 @@ class PhotosApp(BaseApp):
         self.settings = load_settings()
         self.pending = None
         self.timer_at = None
+        self.progress = self.flash = self.led_frame = None
         print("Photos: launched, wake", wake)
         if core.ACTIONS[wake] == "switcher":
             self._open_switcher()
@@ -394,6 +445,7 @@ class PhotosApp(BaseApp):
         self.window_until = None
         if wake in core.INTERACTIVE:
             self._extend_window()
+        self._flash(wake)  # boot.py lit the bar already; keep it up a moment
         self._start(wake, core.ACTIONS[wake])
 
     def _press(self):
@@ -408,15 +460,54 @@ class PhotosApp(BaseApp):
     def _extend_window(self):
         self.window_until = time.ticks_add(time.ticks_ms(), int(self.settings["awake_s"]) * 1000)
 
-    def _awake_led(self, on):
-        # Re-written every step: the display driver clears the bar after a refresh
-        if on:
-            leds[AWAKE_LED] = AWAKE_LED_COLOR
-            leds.write()
-            self.led_lit = 1
-        elif self.led_lit:
-            leds.fill((0, 0, 0))
-            self.led_lit = 0
+    # ---- the LED bar
+
+    def _flash(self, kind):
+        color = core.press_color(kind)
+        if color:
+            self.flash = (color, time.ticks_add(time.ticks_ms(), core.FLASH_MS))
+
+    def _progress(self, step):
+        """Move the progress bar on (only for a cycle a button started)."""
+        if self.progress is not None:
+            self.progress[1] = step
+            self.progress[2] = time.ticks_ms()
+
+    def _led_frame(self):
+        now = time.ticks_ms()
+        if self.flash is not None:
+            color, until = self.flash
+            if time.ticks_diff(until, now) > 0:
+                return [color] * NUM_LEDS
+            self.flash = None
+        if self.progress is not None:
+            color, step, t = self.progress
+            lit = core.progress_lit(step, time.ticks_diff(now, t))
+            return core.progress_frame(color, lit, (now // core.BLINK_MS) % 2 == 0)
+        frame = list(DARK)
+        busy = self.task is not None and not self.task.done()
+        if self.window_until is not None and not busy:
+            frame[AWAKE_LED] = AWAKE_LED_COLOR
+        return frame
+
+    def _leds(self):
+        """Write the bar when it changes. A lit bar is rewritten every second
+        too, because the display driver clears it at a refresh's start and end.
+        Once this app has left it dark it leaves it alone, so the failure blink
+        and the driver's own refresh blink aren't overwritten."""
+        if self.progress is None and self.flash is None and self.led_frame is None \
+                and self.window_until is None:
+            return
+        frame = self._led_frame()
+        dark = frame == DARK
+        if dark and self.led_frame is None:
+            return
+        now = time.ticks_ms()
+        if frame == self.led_frame and time.ticks_diff(now, self.led_at) < LED_REWRITE_MS:
+            return
+        leds.set(frame)
+        self.led_frame = None if dark else frame
+        self.led_at = now
 
     def _open_switcher(self):
         """Menu - woke it: hand over to the switcher's menu, as Menu +/- does."""
@@ -428,7 +519,9 @@ class PhotosApp(BaseApp):
         MenuMinus._pressed_state = PRESSED_READ
         MenuPlus._pressed_state = PRESSED_READ
         row = {"time": core.fmt_iso(now_tm(rtc_state().get("utc_off"))), "wake": "menu_minus",
-               "action": "switcher", "result": "menu", "uptime_ms": time.ticks_ms()}
+               "action": "switcher", "result": "menu", "uptime_ms": time.ticks_ms(),
+               "led_ms": self.boot_led_ms}
+        self.boot_led_ms = None
         batt = read_battery()
         if batt:
             row.update(mv=batt["mv"], pct=batt["pct"], usb=batt["usb"])
@@ -436,6 +529,8 @@ class PhotosApp(BaseApp):
         print("Photos: Menu - wake, opening the app switcher")
 
     def _start(self, wake, action):
+        color = core.press_color(wake)
+        self.progress = [color, "start", time.ticks_ms()] if color else None
         self.task = aio.create_task(self._cycle(wake, action))
 
     # ---- one fetch-and-show
@@ -444,6 +539,7 @@ class PhotosApp(BaseApp):
         try:
             await self._fetch_and_show(wake, action)
         finally:
+            self.progress = None  # picture up (or failed): the bar goes dark
             # The awake window runs from when the picture is up (or the
             # failure is shown), not from the press
             if wake in core.INTERACTIVE and not self.no_timer:
@@ -458,7 +554,10 @@ class PhotosApp(BaseApp):
         batt = read_battery()
         if batt:
             row.update(mv=batt["mv"], pct=batt["pct"], usb=batt["usb"])
+        if self.boot_led_ms is not None:
+            row["led_ms"], self.boot_led_ms = self.boot_led_ms, None
         if core.is_low(batt, st.get("low", False)):
+            self.progress = None
             row["result"] = "low_battery"
             if not st.get("low_shown"):
                 await display_idle()
@@ -494,8 +593,11 @@ class PhotosApp(BaseApp):
             if not url:
                 raise core.BridgeError("config", "no url in " + SETTINGS_FILE)
             t = time.ticks_ms()
+            self._progress("wifi")
             row["rssi"] = await wifi_on()
             row["wifi_ms"] = time.ticks_diff(time.ticks_ms(), t)
+            self._progress("download")
+            self._leds()  # the download blocks for ~0.4 s: show it first
             t = time.ticks_ms()
             res = core.request(url, token, method, path, display._framebuffer_black,
                                display._framebuffer_red, int(self.settings["timeout_s"]))
@@ -511,9 +613,12 @@ class PhotosApp(BaseApp):
             if set_clock(res["date"]) and res["utc_offset"] is not None:
                 st["utc_off"] = off = res["utc_offset"]
             mixed = res["mixed"] and panel == "b1"
+            self._progress("refresh")
             t = time.ticks_ms()
             shown = await refresh(mixed)
             row["refresh_ms"] = time.ticks_diff(time.ticks_ms(), t)
+            self.progress = None  # the picture is up: dark now, not after the cache write
+            self._leds()
             row["uptime_ms"] = time.ticks_ms()
             row.update(result="ok", photo=res["id"], mixed=mixed)
             if res.get("reported"):
@@ -542,6 +647,7 @@ class PhotosApp(BaseApp):
             if fails == 1:
                 tm = now_tm(off)
                 st["fail_since"] = core.fmt_since(tm) if core.clock_ok(tm) else None
+            self.progress = self.flash = self.led_frame = None
             await blink_fail()
             if fails >= core.FAILS_FOR_STATUS and not st.get("status_shown"):
                 if load_cache():
@@ -584,6 +690,8 @@ class PhotosApp(BaseApp):
         interval = int(self.settings.get("interval_s", 3600))
         print("Photos: deep sleep, timer", "off" if self.no_timer else "%d s" % interval)
         wifi_off()
+        # The bar must be dark: lit WS2812s would drain the battery all night
+        self.progress = self.flash = self.led_frame = None
         leds.fill((0, 0, 0))
         # Off, and held there through sleep so nothing floats
         Pin(STATUS_LED_PIN, Pin.OUT, value=1, hold=True)

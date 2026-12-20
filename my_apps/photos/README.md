@@ -4,16 +4,27 @@ A photo frame. The badge wakes every hour, joins Wi-Fi, gets the next frame from
 
 ## Buttons
 
-| Button | Asleep | Awake (60 s after a button wake, one dim LED lit) |
-|---|---|---|
-| **User B** (GPIO16) | Wakes it: next photo | Next photo |
-| **BOOT** (GPIO0) | Wakes it: reports this photo (tagged `Screensaver/Badge`, never shown again) and shows the next | Same |
-| **User A** (GPIO39) | Can't wake the chip | Previous photo |
-| **Menu −** (GPIO15) | Wakes it into the app menu; it stays awake there | The app menu, as in any app |
-| **Menu +** (GPIO40) | Can't wake the chip | The app menu |
-| RESET, or power on | Shows the current photo again, then 60 s awake | |
+| Button | Asleep | Awake (60 s after a button wake, one dim LED lit) | LED bar |
+|---|---|---|---|
+| **User B** (GPIO16) | Wakes it: next photo | Next photo | Green |
+| **BOOT** (GPIO0) | Wakes it: reports this photo (tagged `Screensaver/Badge`, never shown again) and shows the next | Same | Red |
+| **User A** (GPIO39) | Can't wake the chip | Previous photo | Blue |
+| **Menu −** (GPIO15) | Wakes it into the app menu; it stays awake there | The app menu, as in any app | White, then the menu's LEDs |
+| **Menu +** (GPIO40) | Can't wake the chip | The app menu | The menu's LEDs |
+| RESET, or power on | Shows the current photo again, then 60 s awake | | None of its own |
 
 Every press restarts the 60 s. When the 60 s run out it sleeps until the next hour. A timer wake shows the next photo and sleeps straight away.
+
+### What the LEDs show
+
+A press gets an answer on the 8-LED bar at once, long before the picture changes (the e-paper refresh alone takes ~35 s):
+
+1. **The press.** From deep sleep, `firmware/badge/boot.py` lights the whole bar in the button's colour about 0.7 s after the press (measured: 685 to 693 ms after boot, before `main.py`'s ~5 s of imports; the firmware's own start-up takes most of that, `boot.py` is the first code that runs). While awake, the app flashes the whole bar in the button's colour for 0.4 s. A press while it's still busy flashes too; its own progress follows once the current picture is up.
+2. **Progress, in the same colour,** left to right, the rightmost lit LED blinking so you can tell it's working: 1 LED while it starts, 2 while it joins Wi-Fi, 3 while it downloads, then 4 to all 8 across the refresh (all 8 from 32 s, a few seconds before it ends).
+3. **Done:** the bar goes dark when the picture is up. Then the rightmost LED glows dim blue for the 60 s it stays awake.
+4. **Failed:** three red blinks of the whole bar, then dark (the picture stays).
+
+The timer wake lights nothing of its own (battery): the only light is the display driver's red blink on the leftmost LED during the refresh, as before. The bar is always dark before deep sleep. Brightness is low (at most 8 of 255 per colour).
 
 It only sleeps while Photos is the app on screen. Leave it with Menu + or Menu −, and the other apps work as usual. After a deep-sleep wake or a reset the badge starts in Photos again (the app switcher resumes the last app launched from the menu).
 
@@ -47,11 +58,13 @@ Wi-Fi comes from `/data/wlan_credentials.json` (the `http_poller` format, see [`
 
 `/data/photos_log.csv`, one line per fetch (each wake or press), the last ~500 kept:
 
-`time, wake, action, result, photo, mixed, mv, pct, usb, start_ms, wifi_ms, dl_ms, refresh_ms, cycle_ms, uptime_ms, fails, rssi`
+`time, wake, action, result, photo, mixed, mv, pct, usb, start_ms, wifi_ms, dl_ms, refresh_ms, cycle_ms, uptime_ms, fails, rssi, led_ms`
+
+(`led_ms` came with F1. The first line logged after that update rewrites the header; older lines just lack it.)
 
 * `time` is the Mac mini's local time: the badge sets its RTC from each response's `Date` and the bridge's `X-Utc-Offset`. Lines before the first good fetch after a power loss read 2000-01-01.
 * `wake`: `timer`, `b`, `a`, `boot`, `menu_minus`, `reset`, `power_on`, `menu` (launched from the app menu). `mv` is the regulator input, read before Wi-Fi (GPIO14 is on ADC2); `usb` is 1 on USB power, and then `pct` is empty.
-* `start_ms` is how long after the wake the app started; `uptime_ms` is when the picture was done.
+* `start_ms` is how long after the wake the app started; `uptime_ms` is when the picture was done; `led_ms` is when `boot.py` lit the LED bar after a button wake (all in ms since boot, which leaves out the ROM bootloader's part).
 
 [`tools/photos_log.py`](../../tools/photos_log.py) reads it off the badge and sums it up: the wakes, the failures, and for the latest stint on battery (the lines since it last logged USB power) any missed hourly wake and the % drop per day; then the awake time per wake and how long a charge lasts (from that voltage drop, once there's half a day and a 1 % drop, and from the datasheets). The badge must be on USB; it waits for the next wake (press User B to wake it now), stops that wake before its refresh, reads the file, keeps a copy in `~/.cache/badge-photos/logs/`, and resets the badge, which shows the current photo again and sleeps a minute later.
 
@@ -82,4 +95,5 @@ An estimate from the datasheets, not yet a measurement (no current meter). Measu
 * **Wake reason.** `machine.reset_cause()` and `machine.wake_reason()`, plus the ESP32-S3's ext1 status register (`RTC_CNTL_EXT_WAKEUP1_STATUS_REG`, 0x600080E4), which says which pin woke it.
 * **Wake pins.** `esp32.wake_on_ext1([GPIO0, 15, 16], esp32.WAKEUP_ALL_LOW)`. On the ESP32-S3 that level is ESP-IDF's `ESP_EXT1_WAKEUP_ANY_LOW` (the S3 has no all-low mode), so any one button wakes it. None of the three has an external pull-up, and the RTC pads' own pulls are off, so the app turns the RTC pull-ups on by register before sleeping (the calendar badge's fix for GPIO15).
 * **Frames** are the panel's two 1-bit planes (D-14), read from the socket straight into `display._framebuffer_black` and `_framebuffer_red`; `display.update(mixed=…)` follows the `X-Mixed` header.
+* **LED feedback.** `boot.py` reads the same ext1 status register and lights the bar with `neopixel` on GPIO38 (releasing the hold Photos put on that pin), and leaves `BOOT_LED = (ticks_ms, colour)` in `__main__` for the log. The app draws the progress bar itself; while it does, it stands in for the display driver's refresh blink (an instance attribute on `display`, so `lib/` is unchanged). The colours and steps are in `_photos_core.py` (`PRESS_COLORS`, `progress_lit`), tested on the Mac.
 * **Before sleeping** Wi-Fi is off, the LEDs are off, and the status LED, LED data line and panel power enable (GPIO48) are held low through sleep. The display driver has already powered the panel's DC/DC down at the end of the refresh.

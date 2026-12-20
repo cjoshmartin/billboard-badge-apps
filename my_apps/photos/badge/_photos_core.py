@@ -5,6 +5,7 @@ photos.py imports it as apps._photos_core.
 
     wake_kind(reset_cause, wake_reason, ext1_status)  -> "timer", "b", "boot", ...
     ACTIONS[kind], INTERACTIVE                        what a wake does, and if it stays up
+    press_color(), progress_lit(), progress_frame()   the LED bar's feedback (F1)
     battery_from_uv(uv) / is_low(batt, was_low)       GPIO14 sense -> {"mv", "pct", "usb"}
     request(url, token, method, path, black, red)     one bridge call, straight into the planes
     parse_http_date(), weekday(), fmt_since()         the clock comes from the bridge's Date
@@ -82,6 +83,51 @@ ACTIONS = {
 }
 # Wakes a person caused: stay up for the awake window (D-19) so User A works.
 INTERACTIVE = ("b", "a", "boot", "power_on", "reset", "menu", "button")
+
+# ---------------------------------------------------------------- LED bar (F1)
+
+# A press, and the wake it causes, lights the bar in the button's colour.
+# Modest values: it runs on battery. firmware/badge/boot.py has the wake
+# colours too (it can't import this file: it runs before anything else).
+NUM_LEDS = 8
+PRESS_COLORS = {
+    "b": (0, 6, 0),  # User B, next: green
+    "a": (0, 0, 8),  # User A, previous: blue
+    "boot": (8, 0, 0),  # BOOT, report: red
+    "menu_minus": (4, 4, 4),  # Menu -: white (then the app menu's own LEDs)
+}
+OFF = (0, 0, 0)
+FLASH_MS = 400  # a press while awake: the whole bar, before the progress
+BLINK_MS = 500  # the progress bar's leading LED blinks at this rate: it's alive
+
+# How many LEDs are lit at each step of a fetch. The refresh fills the rest:
+# it takes 34.2 to 35 s on this panel, so all 8 are lit for its last few
+# seconds rather than never.
+STEP_LIT = {"start": 1, "wifi": 2, "download": 3, "refresh": 4}
+REFRESH_EXPECT_MS = 32000
+
+
+def press_color(kind):
+    """The colour for a press or wake, or None (timer, reset, menu: no LEDs)."""
+    return PRESS_COLORS.get(kind)
+
+
+def progress_lit(step, refresh_ms=0):
+    """LEDs lit at `step`; during "refresh", 4 at its start to all 8 at 32 s."""
+    lit = STEP_LIT[step]
+    if step == "refresh":
+        lit += (NUM_LEDS - lit) * max(0, refresh_ms) // REFRESH_EXPECT_MS
+    return min(lit, NUM_LEDS)
+
+
+def progress_frame(color, lit, blink_on=True):
+    """The bar: `lit` LEDs from the left in `color`, the last one blinking."""
+    frame = []
+    for i in range(NUM_LEDS):
+        on = i < lit - 1 or (i == lit - 1 and blink_on)
+        frame.append(color if on else OFF)
+    return frame
+
 
 # ---------------------------------------------------------------- battery
 
@@ -335,7 +381,8 @@ FAILS_FOR_STATUS = 3
 
 LOG_FIELDS = ("time", "wake", "action", "result", "photo", "mixed", "mv", "pct", "usb",
               "start_ms", "wifi_ms", "dl_ms", "refresh_ms", "cycle_ms", "uptime_ms",
-              "fails", "rssi")
+              "fails", "rssi", "led_ms")
+LOG_HEADER = ",".join(LOG_FIELDS) + "\n"
 LOG_KEEP = 500
 LOG_TRIM_BYTES = 60000  # trim to the last LOG_KEEP lines once the file passes this
 
@@ -360,3 +407,11 @@ def keep_last(lines, keep=LOG_KEEP):
         return lines
     head, body = lines[0], lines[1:]
     return [head] + body[-keep:]
+
+
+def with_header(lines):
+    """The log with today's header: a column added at the end (led_ms, F1)
+    leaves the older lines readable, they just lack it."""
+    if lines and lines[0] == LOG_HEADER:
+        return lines
+    return [LOG_HEADER] + lines[1:]
