@@ -28,7 +28,8 @@ import screen  # noqa: E402
 BRIDGE_DEFAULTS = {
     "port": 8765,
     "bind": "0.0.0.0",
-    "red": 0.5,                   # 0 never uses red ink, 1 uses it readily (like photo_upload's slider)
+    "style": "guide",             # "guide": the upstream README's remap to palette.gif; "bridge": the two-axis dither
+    "red": 0.5,                   # style "bridge" only: 0 never uses red ink, 1 uses it readily (like photo_upload's slider)
     "gray_level": 150,            # how light the B1 panel's gray looks, 0-255 (T0 measures it)
     "check_every_minutes": 10,    # a background check runs this long after the last one finished
     "history": 50,                # photos remembered per badge, for "previous"

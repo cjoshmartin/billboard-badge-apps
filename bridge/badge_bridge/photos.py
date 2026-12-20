@@ -186,16 +186,17 @@ class Photos:
         a, faces = photo["asset"], photo["faces"]
         red = self.cfg.get("red", 0.5) if red is None else red
         gray = int(self.cfg.get("gray_level", 150))
+        style = self.cfg.get("style", "guide")
         label = who_is_in(faces) if self.cfg.get("show_names", True) and any(
             (f.get("person") or {}).get("name") for f in faces) else ""
         shape = tuple(sorted((f.get("boundingBoxX1"), f.get("boundingBoxY1"), f.get("boundingBoxX2"),
                               f.get("boundingBoxY2")) for f in faces))
-        key = (a["id"], a.get("thumbhash"), panel, red, gray, label, shape)
+        key = (a["id"], a.get("thumbhash"), panel, red, gray, label, shape, style)
         if key in self._cache:
             self._cache.move_to_end(key)
             return self._cache[key]
         jpeg = self.immich().preview(a["id"])
-        fr = frame.render(jpeg, faces, panel, red, gray, label)
+        fr = frame.render(jpeg, faces, panel, red, gray, label, style)
         self._cache[key] = fr
         while len(self._cache) > 8:
             self._cache.popitem(last=False)
