@@ -193,3 +193,35 @@ def test_long_labels_fit():
 def test_no_label_without_names():
     k = bytearray(W * H)
     assert frame.draw_label(k, "", []) is None and not any(k)
+
+
+# ----- the upstream README's style ("guide", the default) ------------------------------------------------
+def jpeg_of(img):
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("color,kind", [((255, 255, 255), WHITE), ((0, 0, 0), BLACK), ((255, 0, 0), RED)])
+def test_guide_maps_palette_colours_to_themselves(color, kind):
+    kinds = frame.dither_guide(solid(color))
+    assert len(kinds) == W * H and set(kinds) == {kind}
+
+
+def test_guide_uses_only_three_inks_even_on_b1():
+    img = Image.linear_gradient("L").resize((W, H)).convert("RGB")
+    fr = frame.render(jpeg_of(img), panel="b1")
+    assert set(fr.kinds) <= {WHITE, BLACK, RED} and not fr.mixed
+
+
+def test_guide_dithers_mid_gray_to_a_mix():
+    kinds = frame.dither_guide(solid((128, 128, 128)))
+    dark = kinds.count(BLACK) / len(kinds)
+    assert 0.3 < dark < 0.7 and kinds.count(WHITE) > 0
+
+
+def test_render_defaults_to_guide_and_checks_style():
+    img = solid((200, 40, 40))
+    assert frame.render(jpeg_of(img)).kinds == frame.render(jpeg_of(img), style="guide").kinds
+    with pytest.raises(ValueError):
+        frame.render(jpeg_of(img), style="nope")

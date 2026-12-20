@@ -46,8 +46,9 @@ In `config.json`, next to photo-screensaver's own settings (`vision_model`, `hol
 | `immich_url` | (empty) | Your Immich server, `http://<immich-host>:2283` |
 | `token` | random | What the badge sends as `Authorization: Bearer <token>` |
 | `port`, `bind` | `8765`, `0.0.0.0` | Where it listens |
-| `red` | `0.5` | 0 to 1: how readily warm tones turn red. 0 never uses red ink |
-| `gray_level` | `150` | How light the B1 panel's gray is, 0 to 255, for the dither |
+| `style` | `"guide"` | How photos are dithered. `guide`: the upstream README's method ("Displaying Images"), a remap to `firmware/scripts/palette.gif`. `bridge`: the two-axis dither below, which keeps red to clearly red areas and can use B1 gray |
+| `red` | `0.5` | Style `bridge` only. 0 to 1: how readily warm tones turn red. 0 never uses red ink |
+| `gray_level` | `150` | Style `bridge` only. How light the B1 panel's gray is, 0 to 255 |
 | `pool_target` | `1000` | Checking stops once this many photos are cleared |
 | `check_every_minutes` | `10` | The pause between background checks |
 | `history` | `50` | Photos remembered per badge, for "previous" |
@@ -83,7 +84,10 @@ The badge can copy the two halves straight into `display._framebuffer_black` and
 
 ### The image
 
-Immich's `preview` JPEG, EXIF rotation applied, is scaled to cover 960×672 and cropped, centred on the bounding box of the faces Immich found, otherwise on the centre. The contrast is stretched a little and it's sharpened, then Floyd–Steinberg dithered to white, black and red, plus gray on a B1 panel. Redness (red minus the larger of green and blue) starts past photo_upload's bar for the `red` setting, `150 - 120 × red`, and the error is spread in brightness and redness together, so warm areas get red dots in proportion to how red they are and neutral and skin tones stay out of red. A frame takes about 0.3 s on the Mac mini.
+Immich's `preview` JPEG, EXIF rotation applied, is scaled to cover 960×672 and cropped, centred on the bounding box of the faces Immich found, otherwise on the centre. The contrast is stretched a little and it's sharpened. Then it's dithered in one of two styles (setting `style`):
+
+* **`guide`, the default** (Josh's pick, 2026-12-20): the upstream README's method, `magick in.png -remap scripts/palette.gif out.png`. Every pixel goes to the nearest of white, pure red and black with Floyd–Steinberg. Red dots appear wherever a pixel is nearer red than black or white, so warm and light tones get a sprinkling of red. No gray.
+* **`bridge`**: Floyd–Steinberg to white, black and red, plus gray on a B1 panel. Redness (red minus the larger of green and blue) starts past photo_upload's bar for the `red` setting, `150 - 120 × red`, and the error is spread in brightness and redness together, so warm areas get red dots in proportion to how red they are and neutral and skin tones stay out of red. A frame takes about 0.3 s on the Mac mini.
 
 If anyone in the photo has a name in Immich, the names go in a small black-on-white label in the corner with the fewest faces (bottom left on a tie), written as `saver.py`'s `who_is_in()` writes them ("Ana, Ben and 1 other"). The function is read from `saver.py` itself, which can't be imported here because it needs GTK.
 
@@ -97,7 +101,7 @@ From `~/.local/share/badge-photo-bridge` (or `bridge/` with its own virtualenv):
 | `.venv/bin/python -m badge_bridge check 20` | Checks up to 20 more photos now |
 | `.venv/bin/python -m badge_bridge status` | What `/health` would say |
 | `.venv/bin/python -m badge_bridge token` | Prints the token |
-| `.venv/bin/python -m badge_bridge render in.jpg out.png --panel b1 --red 0.5` | Dithers a local image, to try settings. No Immich needed |
+| `.venv/bin/python -m badge_bridge render in.jpg out.png --panel b1 [--style guide\|bridge] [--red 0.5]` | Dithers a local image, to try settings. No Immich needed |
 
 Logs: `~/Library/Logs/badge-photo-bridge.log`.
 

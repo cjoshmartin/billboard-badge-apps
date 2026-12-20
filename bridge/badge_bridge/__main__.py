@@ -26,6 +26,7 @@ def main(argv=None):
     r.add_argument("--panel", default="b1", choices=("b1", "84"))
     r.add_argument("--red", type=float, default=None)
     r.add_argument("--label", default="")
+    r.add_argument("--style", default=None, choices=("guide", "bridge"))
     a = p.parse_args(argv)
     cmd = a.cmd or "serve"
 
@@ -34,7 +35,7 @@ def main(argv=None):
         cfg = env.config()
         red = cfg["red"] if a.red is None else a.red
         with open(a.image, "rb") as f:
-            fr = frame.render(f.read(), [], a.panel, red, cfg["gray_level"], a.label)
+            fr = frame.render(f.read(), [], a.panel, red, cfg["gray_level"], a.label, a.style or cfg.get("style", "guide"))
         with open(a.out, "wb") as f:
             f.write(fr.png())
         print(f"{a.out}: panel {a.panel}, red {red}, mixed {fr.mixed}")

@@ -36,7 +36,7 @@ After a button wake it stays awake 60 s with one dim LED lit; every press restar
 
 ## Photo frame bridge
 
-[`bridge/`](bridge/README.md) runs on the Mac mini as a launchd LaunchAgent (port 8765). It reuses photo-screensaver's checks unchanged (a pinned submodule in `bridge/vendor/photo-screensaver`), with the Ollama on the Mac mini and its own pool of cleared photos, and serves each photo as a ready-to-show 960×672 frame. Before serving one it asks Immich again, so people hidden and photos reported anywhere are left out.
+[`bridge/`](bridge/README.md) runs on the Mac mini as a launchd LaunchAgent (port 8765). It reuses photo-screensaver's checks unchanged (a pinned submodule in `bridge/vendor/photo-screensaver`), with the Ollama on the Mac mini and its own pool of cleared photos, and serves each photo as a ready-to-show 960×672 frame, dithered the way this README's "Displaying Images" section describes (remapped to `firmware/scripts/palette.gif`; `style` in [`bridge/README.md`](bridge/README.md) switches to the bridge's own dither). Before serving one it asks Immich again, so people hidden and photos reported anywhere are left out.
 
 ```bash
 brew install tesseract
