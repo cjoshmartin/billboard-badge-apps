@@ -1,0 +1,6 @@
+# Host tools (tools/badge.py, tools/install.py, pytest).
+#   python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
+pyserial>=3.5
+esptool>=5.0
+pytest>=8
+Pillow>=10
