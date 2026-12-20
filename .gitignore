@@ -1,0 +1,12 @@
+# Host tools
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.DS_Store
+
+# Secrets and per-machine files: never commit (plan D-16)
+secrets/*
+!secrets/README.md
+!secrets/*.example.json
+*.local.json

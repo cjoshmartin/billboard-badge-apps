@@ -1,3 +1,30 @@
+# Billboard Badge apps
+
+Josh's copy of the [Hackaday Supercon 2026 Billboard Badge](https://github.com/Hack-a-Day/2026-Billboard_Badge). It keeps the **stock firmware and app switcher** (Menu +/− to pick, User A/B to launch) and adds Josh's own apps, so the badge can switch between them.
+
+* Josh's apps live in `my_apps/<app>/`. `user_apps/` and `firmware/badge/apps/` stay as upstream has them, so upstream changes merge cleanly (`git fetch upstream`).
+* **Installed apps:** the stock ones (Sat Talks, Sun Talks, Workshops, Gallery, Nametag) and [Hello](my_apps/hello/), the starter app. See [`my_apps/`](my_apps/README.md) to make a new one.
+* **In progress: Photos**, a photo frame that shows a vetted photo from Immich every hour, ported from [photo-screensaver](https://github.com/cjoshmartin/photo-screensaver). A bridge on a Mac picks and converts the photos, and the badge sleeps on battery between them. See the [plan](docs/photo-frame-plan.md) and its [phases](docs/phases/README.md).
+
+## Putting it on the badge
+
+The badge runs upstream's stock MicroPython image (`firmware/bin/supercon26_factory.bin`, flashed once). After that, everything goes over USB from a Mac:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
+.venv/bin/python tools/install.py --record     # once, with the badge plugged in: remember this badge
+.venv/bin/python tools/install.py --dry-run    # what would change
+.venv/bin/python tools/install.py              # copy changed files, then reset the badge
+```
+
+`install.py` copies `firmware/badge/` and the apps listed in [`my_apps/apps.txt`](my_apps/apps.txt), plus any gitignored files in [`secrets/`](secrets/README.md) (for example Wi-Fi). It only writes files that changed, and it refuses any badge but the recorded one. `tools/badge.py` gives a REPL-level toolbox (`ls`, `run -c`, `put`, `reset --follow`) and shares a lock with other tools using the same USB port.
+
+The badge starts again in the last app launched from the menu (upstream PR #18). Hold Menu + or Menu − while it boots to get the menu.
+
+The rest of this README is upstream's.
+
+---
+
 ![Billboard_Badge](assets/frame_graphic_demo.png "2026 Hackaday Supercon Billboard Badge")
 
 # Badge Hardware
@@ -42,6 +69,8 @@ LL FF  FF FF  'S' 'C' '2' '6'  01  ID ID ID  handle...
 ```
 
 Apps do their own scanning with `bluetooth.BLE().gap_scan(...)`; `presence.parse(adv_data)` returns `(id_hex, handle)` for a badge advert and `None` for anything else. `presence.badge_id()` gives your own id, so you can skip your own advert. If your app shares the radio, only call `ble.active(True)` when `ble.active()` is `False`: on this firmware, re-activating a radio that's already on silently stops the presence advert. `presence` re-sends the advert every 30 s as a safety net.
+
+Press Menu +/- to open the app menu, Menu +/- to pick an app, and User A or B to launch it. The badge remembers the last app launched from the menu (in `/data/last_app.json`) and starts it again at the next boot. Hold Menu + or Menu - while the badge boots to get the menu instead. To always boot into the menu, create `/data/boot.json` containing `{"resume": false}`.
 
 # Displaying Images
 
