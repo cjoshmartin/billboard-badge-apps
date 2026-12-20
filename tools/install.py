@@ -91,7 +91,11 @@ def main():
     ap.add_argument("--no-reset", action="store_true", help="don't reset the badge afterwards")
     args = ap.parse_args()
 
-    ok, msg = badge.take_lock(WHO, 15, "tools/install.py", wait_s=60)
+    # With BADGE_WHO set, install under that lock; a lock the caller already
+    # holds stays held afterwards
+    who = os.environ.get("BADGE_WHO") or WHO
+    held = (badge.read_lock() or {}).get("who") == who
+    ok, msg = badge.take_lock(who, 15, "tools/install.py", wait_s=60)
     if not ok:
         sys.exit(f"The badge is in use by another tool: {msg}")
     try:
@@ -133,7 +137,8 @@ def main():
                 b.hard_reset(wait=False)
                 print("Badge reset.")
     finally:
-        badge.release_lock(WHO)
+        if not held:
+            badge.release_lock(who)
 
 
 if __name__ == "__main__":
