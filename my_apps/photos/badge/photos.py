@@ -14,10 +14,11 @@ Settings: /data/photos.json (from the gitignored secrets/photos.json)
 
 Remote settings and updates (O1): remote/badge.json on GitHub can override
 the settings above except url, token, badge, gray, stay_awake and timeout_s,
-force a clean redraw ("refresh") and install a build ("firmware"). The app
-reads it (apps/_remote.py) right after Wi-Fi, before the frame, on button
-wakes and every check_every-th timer wake. /fwguard.py swaps an update in and
-rolls it back if it doesn't finish 2 wakes; this app's _finish() confirms it.
+force a clean redraw ("refresh") and pick the release ("firmware"; absent:
+follow the latest, R1). The app reads it (apps/_remote.py) right after Wi-Fi,
+before the frame, on button wakes and every check_every-th timer wake.
+/fwguard.py swaps an update in and rolls it back if it doesn't finish 2
+wakes; this app's _finish() confirms it. The log's fw column is the version.
 
 Wakes (D-8, D-12), see _photos_core.ACTIONS:
     timer                -> GET /frame?dir=next, then sleep straight away
@@ -157,10 +158,20 @@ def _boot_led_ms():
         return None
 
 
+def _version():
+    """/version.json's semver (R1), or its O1-era ref, for the console."""
+    try:
+        with open("/version.json") as f:
+            d = json.load(f)
+        return d.get("version") or d.get("ref")
+    except Exception:
+        return None
+
+
 _release_holds()
 BOOT_WAKE = _carried_wake(_boot_wake())
 BOOT_LED_MS = _boot_led_ms()
-print("Photos: boot wake", BOOT_WAKE, "LED at", BOOT_LED_MS, "ms")
+print("Photos: boot wake", BOOT_WAKE, "LED at", BOOT_LED_MS, "ms, version", _version())
 
 # While Photos shows its own progress, the display driver's refresh blink (LED
 # 0, red) would fight it: run() starts self._blink_red_while_refreshing() for
@@ -850,7 +861,7 @@ class PhotosApp(BaseApp):
             self._leds()
             staged, why, notes = R.firmware_step(
                 r["ov"], time.time(), button=wake in core.INTERACTIVE, bat=batt,
-                feed=self._leds, carry={"wake": wake})
+                feed=self._leds, carry={"wake": wake}, online=r["did"] not in ("failed", "off"))
             for n in notes:
                 self._note(row, n)
             if staged:

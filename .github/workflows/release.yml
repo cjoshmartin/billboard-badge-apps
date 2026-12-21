@@ -1,0 +1,136 @@
+# R1 (D-29): an automatic, semantically versioned release of the badge
+# software on every push to main that changes what goes on the badge.
+#
+#   1. tools/release.py plan: the first-parent commits since the last vX.Y.Z
+#      tag that change a file in the badge's build (tools/make_manifest.py's
+#      set); their PR titles give the bump (feat: minor, fix: patch, "!" or
+#      BREAKING CHANGE: major, anything else: patch). None: no release.
+#   2. Build builds/v<version>/ (manifest.json + bundle.bin) and push it to
+#      the badge-builds branch.
+#   3. Tag v<version> and publish a GitHub Release whose notes list the PRs.
+#   4. Last, point badge-builds/latest.json at it. The badge reads that file
+#      (over verified TLS) and installs a newer release by itself, unless
+#      remote/badge.json's "firmware" line pins a version.
+#
+# One workflow on purpose: pushes made with GITHUB_TOKEN don't start other
+# workflows. The concurrency group runs one release at a time (a waiting run
+# is replaced by a newer one, which counts from the last tag, so the replaced
+# run's commits still make it in). A failed run: re-run it; step 4 also puts
+# latest.json right on a run that makes no release.
+#
+# Test mode: on any branch but main (a manual run there, or a throwaway branch
+# whose copy of this file also triggers on a push to it) every tag is
+# v<next>-test.<n>, a pre-release. Delete test tags, releases and builds after.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: badge-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PRE: ${{ github.ref_name != 'main' && 'test' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Plan
+        id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          git fetch --force --tags origin
+          python tools/release.py plan --repo "$GITHUB_REPOSITORY" --head "$GITHUB_SHA" \
+            --before "$BEFORE" --base "$GITHUB_REF_NAME" ${PRE:+--pre "$PRE"} \
+            --notes "$RUNNER_TEMP/notes.md" --github-output "$GITHUB_OUTPUT"
+
+      - name: Build
+        if: steps.plan.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          python tools/make_manifest.py build --version "$VERSION" --out "$RUNNER_TEMP/out"
+          python tools/make_manifest.py check "$RUNNER_TEMP/out/builds/v$VERSION"
+
+      - name: Check out badge-builds
+        if: steps.plan.outputs.latest != ''
+        run: |
+          PUB="$RUNNER_TEMP/pub"
+          echo "PUB=$PUB" >> "$GITHUB_ENV"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code origin refs/heads/badge-builds >/dev/null; then
+            git fetch --depth=1 origin badge-builds
+            git worktree add --detach "$PUB" FETCH_HEAD
+          else
+            git worktree add --detach "$PUB"
+            git -C "$PUB" checkout --orphan badge-builds
+            git -C "$PUB" rm -rfq .
+            printf '%s\n' "# Badge update builds" "" \
+              "Written by .github/workflows/release.yml on main: builds/v<version>/ for each" \
+              "release, and latest.json (the newest one, which the badge follows)." \
+              "Don't edit by hand. See remote/RELEASING.md on main." > "$PUB/README.md"
+            git -C "$PUB" add README.md
+            git -C "$PUB" commit -qm "badge-builds: README"
+          fi
+
+      - name: Publish the build
+        if: steps.plan.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          mkdir -p "$PUB/builds"
+          rm -rf "$PUB/builds/v$VERSION"
+          cp -R "$RUNNER_TEMP/out/builds/v$VERSION" "$PUB/builds/v$VERSION"
+          git -C "$PUB" add -A
+          git -C "$PUB" commit -qm "Build v$VERSION ($(git rev-parse --short HEAD))"
+          for i in 1 2 3; do
+            git -C "$PUB" push origin HEAD:refs/heads/badge-builds && exit 0
+            sleep 5
+            git -C "$PUB" fetch --depth=1 origin badge-builds
+            git -C "$PUB" rebase FETCH_HEAD
+          done
+          exit 1
+
+      - name: Tag and release
+        if: steps.plan.outputs.release == 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" ${PRE:+--prerelease --latest=false}
+
+      - name: Point latest.json at it
+        if: steps.plan.outputs.latest != ''
+        env:
+          LATEST: ${{ steps.plan.outputs.latest }}
+        run: |
+          if [ "$(python tools/release.py latest --builds "$PUB" --version "$LATEST")" != changed ]; then
+            echo "latest.json already names v$LATEST"
+            exit 0
+          fi
+          git -C "$PUB" add latest.json
+          git -C "$PUB" commit -qm "latest.json: v$LATEST"
+          for i in 1 2 3; do
+            git -C "$PUB" push origin HEAD:refs/heads/badge-builds && exit 0
+            sleep 5
+            git -C "$PUB" fetch --depth=1 origin badge-builds
+            git -C "$PUB" rebase FETCH_HEAD
+          done
+          exit 1

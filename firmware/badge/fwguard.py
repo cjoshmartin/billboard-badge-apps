@@ -21,8 +21,9 @@ An update, start to finish (docs/phases/O1-ota-updates.md):
      (feed()) until the next deep sleep, which stops it.
   4. A boot that finds MAX_FAILED tries already used rolls back: live ->
      /upd/bad/, /upd/prev/ -> live, then reset into the old version.
-     /upd/last.json records what happened; apps/_remote.py logs it and won't
-     try that ref again until the firmware line changes. The journal stays as
+     /upd/last.json records what happened; apps/_remote.py logs it and
+     remembers the version as bad (only a newer release, or a new pin to it,
+     is tried; R1). The journal stays as
      "done" for one more boot, so the old version's first wake carries on as
      the wake that rolled back (a timer wake stays a timer wake).
 
