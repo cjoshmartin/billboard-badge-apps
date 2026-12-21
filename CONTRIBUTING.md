@@ -2,7 +2,7 @@
 
 ## PR titles set the badge's version
 
-A merge to `main` that changes what goes on the photo badge makes a release by itself (D-29; [`remote/RELEASING.md`](remote/RELEASING.md)), and the badge installs it. Its version number comes from the **titles of the PRs** in it, in the [Conventional Commits](https://www.conventionalcommits.org/) style:
+A merge to `main` that changes what goes on the photo badge makes a release by itself (D-30; [`remote/RELEASING.md`](remote/RELEASING.md)), and the badge installs it. Its version number comes from the **titles of the PRs** in it, in the [Conventional Commits](https://www.conventionalcommits.org/) style:
 
 | Title | Version | Use it for |
 |---|---|---|

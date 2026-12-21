@@ -26,6 +26,7 @@ Wakes (D-8, D-12), see _photos_core.ACTIONS:
     BOOT (GPIO0)         -> POST /report?id=  |  then 60 s awake, one dim LED:
     power-on / reset     -> dir=current       /  A = prev, B = next, BOOT = report
     Menu - (GPIO15)      -> the app switcher's menu, no sleep
+    menu idle 3 min      -> dir=current, then sleep straight away (M1)
 User A (GPIO39) and Menu + (GPIO40) aren't RTC pins and can't wake the chip.
 
 LED bar (F1): boot.py lights it in the waking button's colour (B green, BOOT
@@ -42,7 +43,10 @@ the corner (X-Status-Corner, clear of faces and the names label; top right
 without it). The app then sleeps until exactly that minute.
 
 Deep sleep only happens from this app's arun(), so only while Photos is the
-active app. A failure keeps the picture, blinks the LED bar red and tries again
+active app. The switcher's menu keeps the badge awake, so when the menu came
+from Photos and sits untouched for 3 minutes, the switcher hands the screen
+back (on_menu_idle) and Photos sleeps again (M1). A menu press while Photos
+runs is a line in the log (on_menu_open). A failure keeps the picture, blinks the LED bar red and tries again
 at the next wake; on the 3rd failure in a row the last frame (cached in
 /data/photos_frame.bin) is redrawn with a status line. Every cycle is a line in
 /data/photos_log.csv. Under 10 % battery: "Charge me" and no timer.
@@ -636,13 +640,39 @@ class PhotosApp(BaseApp):
         self.led_frame = None if dark else frame
         self.led_at = now
 
+    # ---- the switcher's menu (M1)
+
+    def on_menu_idle(self):
+        """The switcher's menu, opened from Photos, sat untouched for
+        lib/app_switcher.MENU_IDLE_MS: take the screen back. The launch that
+        follows redraws the photo (a fresh label) and sleeps, with no awake
+        window, so a menu nobody uses can't drain the battery."""
+        print("Photos: the menu sat idle, back to Photos")
+        self.boot_wake = "menu_idle"
+        return True
+
+    def on_menu_open(self, button, held_ms):
+        """A menu button opened the switcher while Photos ran: log it (the
+        09:02 case in docs/handoffs/M1.md left no trace of what opened it)."""
+        pin = {"Menu +": 15, "Menu -": 40}.get(button)
+        row = {"time": core.fmt_iso(now_tm(rtc_state().get("utc_off"))), "wake": "menu_press",
+               "action": "switcher", "uptime_ms": time.ticks_ms(),
+               "result": "menu GPIO%s down %d ms" % (pin, held_ms)}
+        busy = self.task is not None and not self.task.done()
+        if busy:
+            row["result"] += " mid-cycle"
+        log_row(row)
+
     def _open_switcher(self):
         """Menu - woke it: hand over to the switcher's menu, as Menu +/- does."""
         import lib.app_switcher as sw
 
         s = sw.switcher
         s.selection_idx = s.active_idx
-        s.selecting_mode = True
+        try:
+            s._menu_opened()  # M1: the menu's idle time counts from now
+        except AttributeError:
+            s.selecting_mode = True
         MenuMinus._pressed_state = PRESSED_READ
         MenuPlus._pressed_state = PRESSED_READ
         row = {"time": core.fmt_iso(now_tm(rtc_state().get("utc_off"))), "wake": "menu_minus",

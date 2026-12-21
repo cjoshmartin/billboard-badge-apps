@@ -1,4 +1,4 @@
-# R1 (D-29): an automatic, semantically versioned release of the badge
+# R1 (D-30): an automatic, semantically versioned release of the badge
 # software on every push to main that changes what goes on the badge.
 #
 #   1. tools/release.py plan: the first-parent commits since the last vX.Y.Z

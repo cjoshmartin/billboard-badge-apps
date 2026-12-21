@@ -1,6 +1,6 @@
 # Releasing a software update to the photo badge
 
-**Merge a PR with a good title.** That's all. Releases are made by themselves (D-29 in the [plan](../docs/photo-frame-plan.md)).
+**Merge a PR with a good title.** That's all. Releases are made by themselves (D-30 in the [plan](../docs/photo-frame-plan.md)).
 
 ## What happens when you merge
 

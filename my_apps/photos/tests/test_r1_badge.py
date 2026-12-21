@@ -1,6 +1,6 @@
 """R1 on the badge: semver comparison, following the latest release vs a pin,
 the memory of a release that rolled back, and tools/install.py's dev
-versions (D-29)."""
+versions (D-30)."""
 
 import json
 import sys

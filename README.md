@@ -31,12 +31,14 @@ Josh changes the badge from his phone by editing [`remote/badge.json`](remote/RE
 
 * **Settings:** `interval_s`, `awake_s`, `led_brightness`, `low_battery`, `status_label`, `check_every`. A key in the file wins over the badge's own `/data/photos.json`; take it out and the badge's value is back. The Wi-Fi and the bridge's address and token never come from this public file.
 * **`"refresh"`:** a new value gives one clean redraw (white, then the picture).
-* **Releases are automatic** (D-29). Every merge to `main` that changes what goes on the badge makes a release `vX.Y.Z`, numbered from the PR titles (`fix:` patch, `feat:` minor, `feat!:` or `BREAKING CHANGE` major; see [`CONTRIBUTING.md`](CONTRIBUTING.md)). The [`release`](.github/workflows/release.yml) workflow ([`tools/release.py`](tools/release.py)) builds it onto the `badge-builds` branch ([`tools/make_manifest.py`](tools/make_manifest.py)), tags it with a GitHub Release, and last points `badge-builds/latest.json` at it. Docs-, bridge- or tooling-only merges make none.
+* **Releases are automatic** (D-30). Every merge to `main` that changes what goes on the badge makes a release `vX.Y.Z`, numbered from the PR titles (`fix:` patch, `feat:` minor, `feat!:` or `BREAKING CHANGE` major; see [`CONTRIBUTING.md`](CONTRIBUTING.md)). The [`release`](.github/workflows/release.yml) workflow ([`tools/release.py`](tools/release.py)) builds it onto the `badge-builds` branch ([`tools/make_manifest.py`](tools/make_manifest.py)), tags it with a GitHub Release, and last points `badge-builds/latest.json` at it. Docs-, bridge- or tooling-only merges make none.
 * **`"firmware"`: which release.** Left out (or `"latest"`), the badge installs the newest release when it's newer than what it runs (semver). `"1.2.0"` pins it to exactly that release, older too. The badge downloads it, checks every file's sha256, and [`fwguard.py`](firmware/badge/fwguard.py) swaps it in at the next boot. If the new version doesn't finish two wakes, the third boot puts the old one back by itself, and the badge doesn't try that version again unless it's pinned. Steps: [`remote/RELEASING.md`](remote/RELEASING.md).
 
 An update replaces `/lib`, `/apps`, the fonts and certificates, `main.py`, `boot.py` and two data files, never the settings, Wi-Fi, logs, stock art or `fwguard.py` (USB only). The phase brief is [`docs/phases/O1-ota-updates.md`](docs/phases/O1-ota-updates.md).
 
-The badge starts again in the last app launched from the menu (upstream PR #18). Hold Menu + or Menu − while it boots to get the menu.
+The badge starts again in the last app launched from the menu (upstream PR #18). Hold Menu + or Menu − while it boots to get the menu (it has to read held for 50 ms, so one stray read isn't enough; the menu then starts on the last app).
+
+`firmware/badge/lib/app_switcher.py` has two more changes from upstream's (M1, [handoff](docs/handoffs/M1.md)). While an app runs, a menu button opens the menu only once it has been down 30 ms: a press does, a glitch on the pin doesn't. And when the menu came from an app that asks for it back (`on_menu_idle()`; only Photos does) and nobody touches it for 3 minutes, the switcher returns to that app, which redraws its photo and sleeps. The menu keeps the badge awake, so before this a menu nobody used drained the battery.
 
 ## Photos app
 
@@ -47,7 +49,7 @@ The badge starts again in the last app launched from the menu (upstream PR #18).
 | User B | Wakes it; next photo | Green |
 | BOOT | Wakes it; reports this photo (never shown again) and shows the next | Red |
 | User A | Previous photo, in the 60 s it stays awake after a button wake (it can't wake the chip) | Blue |
-| Menu − | Wakes it into the app menu | White, then the menu's own LEDs |
+| Menu − | Wakes it into the app menu; left alone there for 3 minutes, it goes back to Photos and sleeps | White, then the menu's own LEDs |
 
 **LED bar:** about 0.7 s after a press wakes it (measured), the whole bar lights in the button's colour. It then becomes a progress bar in that colour: one LED while it starts, two while it joins Wi-Fi, three while it downloads, then four to all eight across the ~35 s e-paper refresh, the last lit LED blinking. When the picture is up the bar goes dark. A press while it's awake flashes the whole bar in its colour first, then shows the same progress; a press while it's still busy flashes, and its own progress follows once the current picture is up. The hourly timer wake lights nothing of its own (only the display driver's blink during the refresh).
 

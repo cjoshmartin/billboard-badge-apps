@@ -72,7 +72,9 @@ def wake_kind(reset_cause, wake_reason, ext1_status=0):
 
 
 # What each wake (or press while awake) does. "a" only happens while awake:
-# GPIO39 can't wake the chip. "menu" is a launch from the app switcher.
+# GPIO39 can't wake the chip. "menu" is a launch from the app switcher;
+# "menu_idle" is the switcher giving Photos the screen back after its menu sat
+# untouched for a few minutes (M1): redraw the photo with a fresh label, sleep.
 ACTIONS = {
     "timer": "next",
     "b": "next",
@@ -83,6 +85,7 @@ ACTIONS = {
     "reset": "current",
     "menu": "current",
     "button": "current",
+    "menu_idle": "current",
 }
 # Wakes a person caused: stay up for the awake window (D-19) so User A works.
 INTERACTIVE = ("b", "a", "boot", "power_on", "reset", "menu", "button")

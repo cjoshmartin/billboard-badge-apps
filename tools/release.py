@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan an automatic release of the badge software (R1, D-29).
+"""Plan an automatic release of the badge software (R1, D-30).
 
     tools/release.py plan --repo cjoshmartin/billboard-badge-apps --head <sha> \
         [--before <sha>] [--base main] [--pre test] [--notes notes.md] [--github-output $GITHUB_OUTPUT]

@@ -26,7 +26,7 @@ flowchart LR
 | 2 | B1 and A1 merged | **I1** | Yes |
 | 3 | I1 merged | **T0 → T1**, and **E1** (two agents) | T0, T1: yes. E1: the badge in hand for fit checks |
 | later | F1 and S1 | **O1** remote settings and updates from GitHub ([brief](O1-ota-updates.md)) | Yes |
-| later | O1 | **R1** automatic semver releases, the badge follows the latest (D-29; [handoff](../handoffs/R1.md)) | Yes |
+| later | O1 | **R1** automatic semver releases, the badge follows the latest (D-30; [handoff](../handoffs/R1.md)) | Yes |
 
 E1's brief is written when wave 3 starts, after Josh says what he wants from the case.
 

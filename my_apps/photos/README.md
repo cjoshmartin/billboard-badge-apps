@@ -9,7 +9,7 @@ A photo frame. The badge wakes every hour, joins Wi-Fi, gets the next frame from
 | **User B** (GPIO16) | Wakes it: next photo | Next photo | Green |
 | **BOOT** (GPIO0) | Wakes it: reports this photo (tagged `Screensaver/Badge`, never shown again) and shows the next | Same | Red |
 | **User A** (GPIO39) | Can't wake the chip | Previous photo | Blue |
-| **Menu −** (GPIO15) | Wakes it into the app menu; it stays awake there | The app menu, as in any app | White, then the menu's LEDs |
+| **Menu −** (GPIO15) | Wakes it into the app menu; it stays awake there, and after 3 minutes untouched goes back to Photos and sleeps | The app menu, as in any app | White, then the menu's LEDs |
 | **Menu +** (GPIO40) | Can't wake the chip | The app menu | The menu's LEDs |
 | RESET, or power on | Shows the current photo again, then 60 s awake | | None of its own |
 
@@ -26,7 +26,7 @@ A press gets an answer on the 8-LED bar at once, long before the picture changes
 
 The timer wake lights nothing of its own (battery): the only light is the display driver's red blink on the leftmost LED during the refresh, as before. The bar is always dark before deep sleep. Brightness is low (at most 8 of 255 per colour), and the `led_brightness` setting scales it (local or from `remote/badge.json`; 0 turns the bar off).
 
-It only sleeps while Photos is the app on screen. Leave it with Menu + or Menu −, and the other apps work as usual. After a deep-sleep wake or a reset the badge starts in Photos again (the app switcher resumes the last app launched from the menu).
+It only sleeps while Photos is the app on screen. Leave it with Menu + or Menu −, and the other apps work as usual. A menu opened from Photos (or by a Menu − wake) that nobody touches for 3 minutes hands the screen back: Photos redraws the current photo, with a fresh label, and sleeps straight away (no 60 s window). A menu opened from another app stays up, and Photos never sleeps behind another app. A menu button opens the menu only once it's been down 30 ms (M1), and every menu press while Photos runs is a line in the log. After a deep-sleep wake or a reset the badge starts in Photos again (the app switcher resumes the last app launched from the menu).
 
 The silkscreen's "Menu −" is GPIO15, which `lib/button.py` calls `MenuPlus` (its comment says the silkscreen is swapped). The table uses the silkscreen.
 
@@ -97,7 +97,7 @@ Josh edits [`remote/badge.json`](../../remote/README.md) on `main` from his phon
 (`led_ms` came with F1, `next` with S1, the last four with O1. The first line logged after such an update rewrites the header; older lines just lack the column.)
 
 * `time` is the Mac mini's local time: the badge sets its RTC from each response's `Date` and the bridge's `X-Utc-Offset`. Lines before the first good fetch after a power loss read 2000-01-01.
-* `wake`: `timer`, `b`, `a`, `boot`, `menu_minus`, `reset`, `power_on`, `menu` (launched from the app menu). `mv` is the regulator input, read before Wi-Fi (GPIO14 is on ADC2); `usb` is 1 on USB power, and then `pct` is empty.
+* `wake`: `timer`, `b`, `a`, `boot`, `menu_minus`, `reset`, `power_on`, `menu` (launched from the app menu), `menu_idle` (back from a menu left alone for 3 minutes), and `menu_press` (a menu button opened the menu while Photos ran: `result` says which pin and for how long, for example `menu GPIO15 down 140 ms`, plus ` mid-cycle` if a picture was still on its way). `mv` is the regulator input, read before Wi-Fi (GPIO14 is on ADC2); `usb` is 1 on USB power, and then `pct` is empty.
 * `next` is the timer wake the status label drawn in that cycle shows (local time, to the minute); empty when no label was drawn.
 * `remote` is what reading `remote/badge.json` did: `same`, `changed`, `skip` (not this wake: `check_every`), `missing` (404), `failed` (no network, TLS), `bad_json`, `ignored` (not v1), `off`. `rm_ms` is how long that took (with NTP and an update download when there was one). `fw` is the version installed (`/version.json`'s semver; its `ref` for an O1-era install). `rm_note` lists the changes (`interval_s None->7200`), ignored values and firmware events (`fw 1.2.0 staged (latest)`, `fw ok …`, `fw rolled_back …`, `fw not installing: 1.2.0 rolled back: waiting for a newer release`). A wake that installed an update logs `result` `update <version>`, and the new version logs the rest of the wake on the next line.
 * `start_ms` is how long after the wake the app started; `uptime_ms` is when the picture was done; `led_ms` is when `boot.py` lit the LED bar after a button wake (all in ms since boot, which leaves out the ROM bootloader's part).

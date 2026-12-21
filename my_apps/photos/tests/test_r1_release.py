@@ -1,6 +1,6 @@
 """R1: tools/release.py (which pushes make a release, the version bump from
 PR titles, the notes, latest.json), make_manifest.py's file set by repo path,
-and the workflow that runs them (D-29)."""
+and the workflow that runs them (D-30)."""
 
 import json
 import subprocess

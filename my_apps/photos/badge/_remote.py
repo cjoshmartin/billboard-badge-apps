@@ -28,7 +28,7 @@ badge's own files.
                   always read it)
   refresh         any number or short text; a new value forces one clean
                   redraw (the panel goes white, then the picture comes back)
-  firmware        which release to run (R1, D-29). Absent or "latest": the
+  firmware        which release to run (R1, D-30). Absent or "latest": the
                   newest release, read from latest.json on the badge-builds
                   branch, installed when it's newer (semver) than
                   /version.json. "1.2.0" (or "v1.2.0"): exactly that release,
