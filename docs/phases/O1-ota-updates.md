@@ -2,6 +2,8 @@
 
 *Phase brief, written with the work (Josh's decisions D-22 to D-28 in the [plan](../photo-frame-plan.md), 2026-12-21). Read [`README.md`](README.md) first.*
 
+> **Since R1 (D-29):** releases are no longer tagged by hand as `badge-N`. A merge to `main` that changes the badge's files makes a `vX.Y.Z` release by itself (`.github/workflows/release.yml`, which replaced `badge-build.yml`), and the badge follows the latest unless `"firmware"` pins a version. The rest of this brief (the file, the swap, the rollback) is unchanged. See [`remote/RELEASING.md`](../../remote/RELEASING.md) and the [R1 handoff](../handoffs/R1.md).
+
 ## Goal
 
 Josh changes the photo badge from his phone by editing **`remote/badge.json`** on `main`, and ships new badge software the same way. It's the calendar badge's remote control (its phase C1, https://github.com/cjoshmartin/E-paper-TickTick-calendar) ported as closely as fits: same file, same release steps, same rollback.
