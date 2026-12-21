@@ -743,9 +743,9 @@ class PhotosApp(BaseApp):
             print("Photos: no photo id to report, asking for the current one")
             action = row["action"] = "current"
         if action == "report":
-            path = core.report_path(st["id"], panel, badge)
+            path = core.report_path(st["id"], panel, badge, wake)
         else:
-            path = core.frame_path(action, panel, badge)
+            path = core.frame_path(action, panel, badge, wake)
         method = "POST" if action == "report" else "GET"
         res = None
         try:

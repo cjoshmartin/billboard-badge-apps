@@ -102,14 +102,15 @@ def crop_to_fill(img, boxes=()):
     (plan D-21). Returns the cropped image and the face boxes in frame coordinates."""
     iw, ih = img.size
     s = max(W / iw, H / ih)
-    cw, ch = W / s, H / s                           # the window, in source pixels
+    cw, ch = min(W / s, iw), min(H / s, ih)         # the window, in source pixels (min: float rounding)
     if boxes:
         cx = (min(b[0] for b in boxes) + max(b[2] for b in boxes)) / 2
         cy = (min(b[1] for b in boxes) + max(b[3] for b in boxes)) / 2
     else:
         cx, cy = iw / 2, ih / 2
-    x0 = min(max(cx - cw / 2, 0), iw - cw)
-    y0 = min(max(cy - ch / 2, 0), ih - ch)
+    # max(0, ...) last: for some sizes iw - cw is -3e-14, which Pillow refuses as a box (found by Q1's scorer)
+    x0 = max(0.0, min(cx - cw / 2, iw - cw))
+    y0 = max(0.0, min(cy - ch / 2, ih - ch))
     out = img.resize((W, H), Image.Resampling.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
     framed = [((b[0] - x0) * s, (b[1] - y0) * s, (b[2] - x0) * s, (b[3] - y0) * s) for b in boxes]
     return out, framed
@@ -340,16 +341,33 @@ def dither_guide(img):
     return bytearray(q.tobytes().translate(lut))
 
 
-def render(jpeg, faces=(), panel="b1", red=0.5, gray_level=150, label="", style="guide"):
-    """Crop, tone and dither a photo into a frame. style "guide" (the default, Josh's pick on 2026-12-20) is the
-    upstream README's remap after prepare(); "bridge" is the two-axis dither below, with `red` and B1 gray."""
+@dataclass
+class Steps:
+    """What render() makes on the way, for the quality score (Q1): the same crop, tone and dither."""
+    cropped: Image.Image                # 960x672 RGB, before prepare()
+    prepared: Image.Image               # after prepare(): what is dithered
+    kinds: bytearray                    # the dithered pixel kinds, without any label
+    framed: list                        # face boxes in frame coordinates
+
+
+def render_steps(jpeg, faces=(), panel="b1", red=0.5, gray_level=150, style="guide"):
+    """Crop, tone and dither a photo, keeping each step. render() is this plus the names label."""
     if style not in STYLES:
         raise ValueError(f"style must be one of {STYLES}")
     img = Image.open(io.BytesIO(jpeg))
     img = ImageOps.exif_transpose(img)
     boxes = face_boxes(faces, img.size)
     img, framed = crop_to_fill(img.convert("RGB"), boxes)
-    kinds = dither_guide(prepare(img)) if style == "guide" else dither(prepare(img), panel, red, gray_level)
+    prepared = prepare(img)
+    kinds = dither_guide(prepared) if style == "guide" else dither(prepared, panel, red, gray_level)
+    return Steps(img, prepared, kinds, framed)
+
+
+def render(jpeg, faces=(), panel="b1", red=0.5, gray_level=150, label="", style="guide"):
+    """Crop, tone and dither a photo into a frame. style "guide" (the default, Josh's pick on 2026-12-20) is the
+    upstream README's remap after prepare(); "bridge" is the two-axis dither below, with `red` and B1 gray."""
+    s = render_steps(jpeg, faces, panel, red, gray_level, style)
+    kinds, framed = s.kinds, s.framed
     placed = draw_label_box(kinds, label, framed)
     status = pick_status_corner(framed, placed and placed[1])
     return Frame(kinds, gray_level, framed, label, status)
