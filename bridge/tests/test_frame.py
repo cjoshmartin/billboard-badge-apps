@@ -195,6 +195,51 @@ def test_no_label_without_names():
     assert frame.draw_label(k, "", []) is None and not any(k)
 
 
+# ----- the badge's status label corner (S1) ---------------------------------------------------------------
+SW, SH, M = frame.STATUS_W, frame.STATUS_H, frame.MARGIN
+
+
+def test_status_corner_defaults_to_top_right():
+    assert frame.pick_status_corner([]) == "tr"
+    everywhere = [(0, 0, W, H)]                             # every corner covers one face: the default
+    assert frame.pick_status_corner(everywhere) == "tr"
+
+
+def test_status_corner_avoids_faces():
+    top_right_face = [(W - 200, 20, W - 100, 120)]
+    assert frame.pick_status_corner(top_right_face) == "tl"
+    both_top = [(W - 200, 20, W - 100, 120), (100, 20, 200, 120)]
+    assert frame.pick_status_corner(both_top) == "br"
+    three = both_top + [(W - 150, H - 40, W - 60, H - 5)]
+    assert frame.pick_status_corner(three) == "bl"
+    # fewest faces first, then the least face area
+    small_tr, big_tl = [(W - 50, 30, W - 40, 40)], [(30, 30, 300, 50)]
+    assert frame.pick_status_corner(small_tr + big_tl + [(W - 100, H - 30, W - 20, H - 15), (20, H - 30, 90, H - 15)]) \
+        == "tr"
+
+
+def test_status_corner_never_covers_the_names_label():
+    # the names label at the top right (faces elsewhere sent it there): status goes to the top left
+    names = (W - M - 300, M, 300, 36)
+    assert frame.pick_status_corner([], names) == "tl"
+    # a long names label along the bottom left reaches under the bottom right spot
+    long_names = (M, H - M - 36, W - 2 * M - 100, 36)
+    faces_top = [(W - 200, 20, W - 100, 120), (100, 20, 200, 120)]
+    assert frame.pick_status_corner(faces_top, long_names) == "tr"   # a face rather than the names
+    assert frame.pick_status_corner(faces_top, (M, H - M - 36, 200, 36)) == "br"
+
+
+def test_render_picks_a_status_corner_clear_of_names_and_faces():
+    img = Image.new("RGB", (W, H), (120, 120, 120))
+    faces = [{"imageWidth": W, "imageHeight": H, "boundingBoxX1": W - 260, "boundingBoxY1": 20,
+              "boundingBoxX2": W - 120, "boundingBoxY2": 200}]
+    fr = frame.render(jpeg_of(img), faces, label="Ana")
+    assert fr.status_corner == "tl"                         # the face is top right, "Ana" went bottom left
+    placed = frame.draw_label_box(bytearray(W * H), "Ana", fr.face_boxes)
+    assert placed[0] == "bottom left"
+    assert frame.render(jpeg_of(img)).status_corner == "tr"
+
+
 # ----- the upstream README's style ("guide", the default) ------------------------------------------------
 def jpeg_of(img):
     buf = io.BytesIO()

@@ -61,6 +61,13 @@ def test_frame_size_and_headers(server):
     assert "Date" in h
 
 
+def test_status_corner_header(server):
+    base, _ = server
+    for _ in range(len(stub.FRAMES)):
+        _, h, _ = call(base, "/frame?dir=next&panel=84")
+        assert h["X-Status-Corner"] == stub.STATUS_CORNERS[h["X-Photo-Id"].rsplit("-", 1)[0]]
+
+
 def test_next_prev_current(server):
     base, _ = server
     ids = lambda d: call(base, "/frame?dir=%s&panel=b1" % d)[1]["X-Photo-Id"]

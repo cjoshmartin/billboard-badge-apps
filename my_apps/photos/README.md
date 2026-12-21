@@ -30,10 +30,26 @@ It only sleeps while Photos is the app on screen. Leave it with Menu + or Menu �
 
 The silkscreen's "Menu −" is GPIO15, which `lib/button.py` calls `MenuPlus` (its comment says the silkscreen is swapped). The table uses the silkscreen.
 
+## The status label
+
+Every picture gets a label in one corner, black text on a white box, about 4 mm tall (the badge's 8 px font at 3×, 37 px high, up to ~360 px wide):
+
+* **`87% · next 3:05 PM`** on battery: the charge, and when the next timer wake comes.
+* **`USB · next 3:05 PM`** on USB power, also with no battery fitted (the sense pin then reads USB, not the cell: ≥ 4.27 V at the regulator).
+* `next 3:05 PM` alone if the battery can't be read; `next in 61 min` if the clock was never set (it's set from every frame's `Date`, so this needs a bridge that sends none).
+
+**The time** is a 12-hour clock in the Mac mini's local time (the badge's RTC is set from the bridge's `Date` header, plus `X-Utc-Offset`). It's the minute of the next timer wake: from when the label is drawn, the refresh (35 s), ~2 s for the cache write and log, the 60 s awake window after a button wake (none after a timer wake), then `interval_s`, rounded to the nearest minute. The app then **sleeps until exactly that minute** (rather than a flat `interval_s` from whenever it got to sleep), so the panel is right to within the sleep timer's drift, whatever the refresh really took. Every press makes a new picture and so a new label: a button wake restarts the hour. If a label's time is implausible when it goes to sleep (under half an interval away, e.g. after a while in the app menu), it sleeps the plain `interval_s`. After a failed wake the picture, and its label, stay as they were.
+
+**The battery %** is the same mapping as the 10 % "Charge me" rule: the resting-voltage curve of a single-cell LiPo from the calendar's `cal/power.py` (`CURVE` in `_photos_core.py`: 4.20 V = 100 %, 3.87 V = 60 %, 3.69 V = 10 %, 3.30 V = 0 %), read at the start of each wake before Wi-Fi.
+
+**The corner** comes from the bridge's `X-Status-Corner` header (`tl`, `tr`, `bl`, `br`): the corner whose box would cover no part of the names label and the fewest faces, top right on a tie. Without the header, top right. When the "Bridge unreachable since …" line is drawn along the bottom, a label in a bottom corner moves up above it.
+
+**Costs nothing extra:** it's drawn into the framebuffers just before `display.update()`, so it rides on the refresh the picture needs anyway, and it's never red. The cached frame (`/data/photos_frame.bin`) is saved without it, and the status-line redraw adds a fresh one.
+
 ## When something fails
 
 * **Wi-Fi or the bridge down (or the bridge has nothing to serve, a 503):** the picture stays, the LED bar blinks red three times, and it tries again at the next wake.
-* **Three failed wakes in a row:** the last picture is redrawn from `/data/photos_frame.bin` with a line along the bottom, "Bridge unreachable since Dec 20 18:05". The next good frame clears it.
+* **Three failed wakes in a row:** the last picture is redrawn from `/data/photos_frame.bin` with a line along the bottom, "Bridge unreachable since Dec 20 18:05", and a fresh status label. The next good frame clears it.
 * **Battery under 10 %:** a "Charge me" screen, and it sleeps without the timer (the buttons still wake it). It goes back to normal at 15 % or on USB. On USB the sense pin reads USB, not the cell, so it never says "Charge me" on USB (also with no battery fitted).
 * **A gray refresh that never finishes:** the plain colour pass has already drawn the picture, so it stays up without its gray. The app writes `/data/photos_nogray` and asks for frames without gray (`panel=84`) from then on. Delete the file to try gray again.
 
@@ -45,7 +61,7 @@ The silkscreen's "Menu −" is GPIO15, which `lib/button.py` calls `MenuPlus` (i
 |---|---|---|
 | `url` | | The bridge, `http://<mac-lan-ip>:8765` |
 | `token` | | The bridge's token |
-| `interval_s` | 3600 | Timer wake (D-7). Use 60 to 120 for testing |
+| `interval_s` | 3600 | Timer wake (D-7), counted from when it goes to sleep (to the minute: see the status label). Use 60 to 120 for testing |
 | `awake_s` | 60 | The awake window after a button wake (D-19) |
 | `gray` | true | Ask for gray frames (`panel=b1`) when the panel says it can |
 | `badge` | none | A name: the bridge keeps a history per badge for "previous" |
@@ -58,12 +74,13 @@ Wi-Fi comes from `/data/wlan_credentials.json` (the `http_poller` format, see [`
 
 `/data/photos_log.csv`, one line per fetch (each wake or press), the last ~500 kept:
 
-`time, wake, action, result, photo, mixed, mv, pct, usb, start_ms, wifi_ms, dl_ms, refresh_ms, cycle_ms, uptime_ms, fails, rssi, led_ms`
+`time, wake, action, result, photo, mixed, mv, pct, usb, start_ms, wifi_ms, dl_ms, refresh_ms, cycle_ms, uptime_ms, fails, rssi, led_ms, next`
 
-(`led_ms` came with F1. The first line logged after that update rewrites the header; older lines just lack it.)
+(`led_ms` came with F1, `next` with S1. The first line logged after such an update rewrites the header; older lines just lack the column.)
 
 * `time` is the Mac mini's local time: the badge sets its RTC from each response's `Date` and the bridge's `X-Utc-Offset`. Lines before the first good fetch after a power loss read 2000-01-01.
 * `wake`: `timer`, `b`, `a`, `boot`, `menu_minus`, `reset`, `power_on`, `menu` (launched from the app menu). `mv` is the regulator input, read before Wi-Fi (GPIO14 is on ADC2); `usb` is 1 on USB power, and then `pct` is empty.
+* `next` is the timer wake the status label drawn in that cycle shows (local time, to the minute); empty when no label was drawn.
 * `start_ms` is how long after the wake the app started; `uptime_ms` is when the picture was done; `led_ms` is when `boot.py` lit the LED bar after a button wake (all in ms since boot, which leaves out the ROM bootloader's part).
 
 [`tools/photos_log.py`](../../tools/photos_log.py) reads it off the badge and sums it up: the wakes, the failures, and for the latest stint on battery (the lines since it last logged USB power) any missed hourly wake and the % drop per day; then the awake time per wake and how long a charge lasts (from that voltage drop, once there's half a day and a 1 % drop, and from the datasheets). The badge must be on USB; it waits for the next wake (press User B to wake it now), stops that wake before its refresh, reads the file, keeps a copy in `~/.cache/badge-photos/logs/`, and resets the badge, which shows the current photo again and sleeps a minute later.
@@ -80,7 +97,7 @@ An estimate from the datasheets, not yet a measurement (no current meter). Measu
 
 ## Testing without the bridge
 
-[`bridge/stub_server.py`](../../bridge/stub_server.py) serves the bridge's API from four synthetic frames (gradients, a checker, text, an orientation chart), on port 8766 so it can run next to the real bridge. Point `url` at it, with the same token.
+[`bridge/stub_server.py`](../../bridge/stub_server.py) serves the bridge's API from four synthetic frames (gradients, a checker, text, an orientation chart; each names a different `X-Status-Corner`), on port 8766 so it can run next to the real bridge. Point `url` at it, with the same token.
 
 ```bash
 .venv/bin/python bridge/stub_server.py                 # token from secrets/photos.json
@@ -94,6 +111,7 @@ An estimate from the datasheets, not yet a measurement (no current meter). Measu
 
 * **Wake reason.** `machine.reset_cause()` and `machine.wake_reason()`, plus the ESP32-S3's ext1 status register (`RTC_CNTL_EXT_WAKEUP1_STATUS_REG`, 0x600080E4), which says which pin woke it.
 * **Wake pins.** `esp32.wake_on_ext1([GPIO0, 15, 16], esp32.WAKEUP_ALL_LOW)`. On the ESP32-S3 that level is ESP-IDF's `ESP_EXT1_WAKEUP_ANY_LOW` (the S3 has no all-low mode), so any one button wakes it. None of the three has an external pull-up, and the RTC pads' own pulls are off, so the app turns the RTC pull-ups on by register before sleeping (the calendar badge's fix for GPIO15).
+* **Status label** (`_photos_core.py`: `predict_wake`, `sleep_for_s`, `status_text`, `draw_label`): the glyphs are MicroPython's own 8×8 font (the one `framebuf.text()` uses), copied for just the characters the label needs and drawn proportionally (each letter trimmed to its ink) straight into the bytearrays, so the Mac tests draw exactly what the badge draws.
 * **Frames** are the panel's two 1-bit planes (D-14), read from the socket straight into `display._framebuffer_black` and `_framebuffer_red`; `display.update(mixed=…)` follows the `X-Mixed` header.
 * **LED feedback.** `boot.py` reads the same ext1 status register and lights the bar with `neopixel` on GPIO38 (releasing the hold Photos put on that pin), and leaves `BOOT_LED = (ticks_ms, colour)` in `__main__` for the log. The app draws the progress bar itself; while it does, it stands in for the display driver's refresh blink (an instance attribute on `display`, so `lib/` is unchanged). The colours and steps are in `_photos_core.py` (`PRESS_COLORS`, `progress_lit`), tested on the Mac.
 * **Before sleeping** Wi-Fi is off, the LEDs are off, and the status LED, LED data line and panel power enable (GPIO48) are held low through sleep. The display driver has already powered the panel's DC/DC down at the end of the refresh.

@@ -63,7 +63,7 @@ def parse(text):
         out = {}
         for k in core.LOG_FIELDS:
             v = (r.get(k) or "").strip()
-            if k in ("time", "wake", "action", "result", "photo"):
+            if k in ("time", "wake", "action", "result", "photo", "next"):
                 out[k] = v
             elif v == "":
                 out[k] = None

@@ -21,7 +21,10 @@ API (the B1 contract, docs/phases/B1-bridge.md):
 * Everything else needs "Authorization: Bearer <token>" (401 without it).
 
 Extra, optional: X-Utc-Offset (seconds east of UTC, this Mac's local time) so
-the badge can print local times. The badge works without it (UTC).
+the badge can print local times. The badge works without it (UTC). And
+X-Status-Corner: tl|tr|bl|br, where the badge draws its battery and
+next-refresh label (S1); each stub frame names a different free corner, so a
+framebuffer dump shows the badge followed it (top right without it).
 
 Frames are drawn fresh on each request with a counter and the time on them, so
 every refresh looks different. Needs Pillow (tools/requirements.txt).
@@ -134,6 +137,8 @@ FRAMES = (
     ("stub-text", frame_text),
     ("stub-orientation", frame_orientation),
 )
+# X-Status-Corner for each frame: a corner that's free of the frame's own marks
+STATUS_CORNERS = {"stub-gradient": "br", "stub-checker": "tr", "stub-text": "br", "stub-orientation": "bl"}
 
 
 def kinds_to_planes(img, panel="b1"):
@@ -246,6 +251,7 @@ class Handler(BaseHTTPRequestHandler):
             "X-Photo-Id": photo_id,
             "X-Mixed": "1" if mixed else "0",
             "X-Utc-Offset": str(utc_offset_s()),
+            "X-Status-Corner": STATUS_CORNERS[name],
         }
         headers.update(extra or {})
         self._send(200, body, "application/octet-stream", headers)
