@@ -83,9 +83,11 @@ def parse(text):
 
 def ok(r):
     """A good wake: a frame shown, a Menu - wake into the app menu (no fetch, by
-    design), or a wake that installed an update (O1: it restarts, and the new
-    version shows the frame)."""
-    return r["result"].startswith("ok") or r["result"] == "menu" or r["result"].startswith("update ")
+    design), a menu press while Photos ran (M1: "menu GPIO15 down 120 ms"), or
+    a wake that installed an update (O1: it restarts, and the new version shows
+    the frame)."""
+    res = r["result"]
+    return res.startswith("ok") or res == "menu" or res.startswith("menu ") or res.startswith("update ")
 
 
 def on_battery(r):
