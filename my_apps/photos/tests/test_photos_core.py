@@ -188,6 +188,17 @@ def test_report_path_quotes():
     assert core.frame_path("prev", "84", "pf") == "/frame?dir=prev&panel=84&badge=pf"
 
 
+def test_paths_say_why():
+    """Q1: the wake that made the request, for the bridge's feedback; left out when unknown."""
+    assert core.frame_path("next", "84", "pf", "timer") == "/frame?dir=next&panel=84&badge=pf&why=timer"
+    assert core.frame_path("next", "84", None, "b") == "/frame?dir=next&panel=84&why=b"
+    assert core.frame_path("current", "b1", why="menu_idle") == "/frame?dir=current&panel=b1&why=menu_idle"
+    assert core.report_path("x", "84", "pf", "boot") == "/report?id=x&panel=84&badge=pf&why=boot"
+    assert core.frame_path("next", "84", "pf", None) == "/frame?dir=next&panel=84&badge=pf"
+    for wake in core.ACTIONS:                                   # every wake kind is a plain word
+        assert core._quote(wake) == wake
+
+
 def test_request_503_is_unavailable():
     srv = stub.make_server("127.0.0.1", 0, TOKEN, unavailable=True)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

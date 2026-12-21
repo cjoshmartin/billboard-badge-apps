@@ -27,6 +27,7 @@ flowchart LR
 | 3 | I1 merged | **T0 → T1**, and **E1** (two agents) | T0, T1: yes. E1: the badge in hand for fit checks |
 | later | F1 and S1 | **O1** remote settings and updates from GitHub ([brief](O1-ota-updates.md)) | Yes |
 | later | O1 | **R1** automatic semver releases, the badge follows the latest (D-30; [handoff](../handoffs/R1.md)) | Yes |
+| later | R1 | **Q1** photo quality score and rating page (D-31, D-32; [brief](Q1-photo-quality.md), [handoff](../handoffs/Q1.md)) | No (the `why=` change reaches it by the automatic release) |
 
 E1's brief is written when wave 3 starts, after Josh says what he wants from the case.
 
@@ -40,6 +41,7 @@ E1's brief is written when wave 3 starts, after Josh says what he wants from the
 | T0 | Take one phone photo of the tone test grid on the panel, in daylight, straight on, and drop it in the folder the agent names | ~5 min |
 | T1 | Compare a few photos in stock colour against tones and say which to keep | ~5 min |
 | O1, R1 | Merge the R1 PR with its title as it is (`feat: …`): that merge makes release `1.0.0`, and the badge installs it by itself. After that, give every PR a conventional title ([`CONTRIBUTING.md`](../../CONTRIBUTING.md)) | ~1 min |
+| Q1 | Open the rating link on your phone (the agent gives it to you privately), rate about 60 photos (~5 min), then run `calibrate` (or ask an agent to) and pick a cut-off from its table: put `min_score` in the bridge's config. Optionally add `album.read` to the Immich API key so albums count | ~10 min |
 
 ## Pre-approved (Josh, 2026-12-20)
 

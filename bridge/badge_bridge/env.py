@@ -33,6 +33,10 @@ BRIDGE_DEFAULTS = {
     "gray_level": 150,            # how light the B1 panel's gray looks, 0-255 (T0 measures it)
     "check_every_minutes": 10,    # a background check runs this long after the last one finished
     "history": 50,                # photos remembered per badge, for "previous"
+    "score_every_minutes": 10,    # Q1: a background scoring run starts this long after the last one finished
+    "min_score": None,            # Q1 selection, off by default: dir=next only picks photos scoring at least this,
+    "keep_top_pct": None,         # or only the best this % (min_score wins if both are set)
+    "min_keep": 50,               # with fewer photos passing, selection is ignored so the frame never runs dry
 }
 FIRST_CONFIG = {
     "immich_url": "",
@@ -66,11 +70,13 @@ core.api_key = screen.api_key = keychain_key
 
 
 def ensure_config():
-    """Create the config with a fresh token if it's missing, and add a token if it has none. Mode 600."""
+    """Create the config with a fresh token if it's missing, and add a token (for the badge) or a rating key (for
+    the rating page, Q1) if it has none. Mode 600."""
     CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     c = json.loads(CONFIG.read_text()) if CONFIG.exists() else dict(FIRST_CONFIG)
-    if not c.get("token"):
-        c["token"] = secrets.token_urlsafe(24)
+    if not c.get("token") or not c.get("rating_key"):
+        c["token"] = c.get("token") or secrets.token_urlsafe(24)
+        c["rating_key"] = c.get("rating_key") or secrets.token_urlsafe(18)
         tmp = CONFIG.with_suffix(".tmp")
         tmp.write_text(json.dumps(c, indent=2) + "\n")
         tmp.chmod(0o600)

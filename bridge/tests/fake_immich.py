@@ -25,6 +25,8 @@ class FakeImmich:
         self.people = {}
         self.tags = {}                  # id -> value
         self.tag_assets = {}            # tag id -> set of asset ids
+        self.albums = {}                # album id -> set of asset ids
+        self.albums_forbidden = False   # answer 403 to /albums, as for a key without album.read
         self.calls = []
         self.fail = False               # answer 503 to everything, as if Immich were down
         self.vision_answer = {"nudity": "no", "smoking": "no", "middle_finger": "no", "payment_card": "no",
@@ -44,12 +46,13 @@ class FakeImmich:
         self.people[pid] = {"id": pid, "name": name, "isHidden": hidden}
         return pid
 
-    def add(self, people=(), text="", size=(1440, 1080), taken="2026-06-01T12:00:00.000Z"):
+    def add(self, people=(), text="", size=(1440, 1080), taken="2026-06-01T12:00:00.000Z", favorite=False,
+            rating=None, color=(120, 140, 160)):
         aid = str(uuid.uuid4())
         self.assets[aid] = {"id": aid, "type": "IMAGE", "visibility": "timeline", "isTrashed": False,
                             "isOffline": False, "isArchived": False, "thumbhash": "th-" + aid[:8],
-                            "fileCreatedAt": taken, "tags": [], "people": [],
-                            "exifInfo": {"exifImageWidth": size[0], "exifImageHeight": size[1]}}
+                            "fileCreatedAt": taken, "tags": [], "people": [], "isFavorite": favorite,
+                            "exifInfo": {"exifImageWidth": size[0], "exifImageHeight": size[1], "rating": rating}}
         faces = []
         w, h = size
         for n, pid in enumerate(people):
@@ -59,8 +62,13 @@ class FakeImmich:
                           "boundingBoxY2": h // 10 + h // 15, "person": pid})
         self.faces[aid] = faces
         self.ocr[aid] = [{"text": t} for t in text.split()] if text else []
-        self.jpegs[aid] = jpeg(size=size)
+        self.jpegs[aid] = jpeg(color=color, size=size)
         return aid
+
+    def album(self, *aids):
+        alb = str(uuid.uuid4())
+        self.albums[alb] = set(aids)
+        return alb
 
     def set_hidden(self, pid, hidden=True):
         self.people[pid]["isHidden"] = hidden
@@ -117,6 +125,12 @@ class FakeImmich:
                     return self.reply(200, fake.jpegs[m[1]], "image/jpeg")
                 if path == "/api/faces":
                     return self.reply(200, fake._faces(q["id"][0]))
+                if path == "/api/albums" and method == "GET":
+                    if fake.albums_forbidden:
+                        return self.reply(403, {"message": "Missing required permission: album.read"})
+                    aid = q.get("assetId", [None])[0]
+                    return self.reply(200, [{"id": a, "albumName": "x"} for a, ids in fake.albums.items()
+                                            if aid is None or aid in ids])
                 if path == "/api/people":
                     return self.reply(200, {"people": list(fake.people.values()), "hasNextPage": False})
                 if path == "/api/tags" and method == "GET":
