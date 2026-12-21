@@ -102,8 +102,11 @@ class _Mem:
         return self.value
 
 
-def run_boot_py(monkeypatch, reset_cause, wake_reason, ext1=0, broken_neopixel=False):
-    """Run firmware/badge/boot.py as the badge would; return (globals, calls)."""
+def run_boot_py(monkeypatch, reset_cause, wake_reason, ext1=0, broken_neopixel=False, files=None,
+                modules=None):
+    """Run firmware/badge/boot.py as the badge would; return (globals, calls).
+    files: {badge path: text} boot.py may open (O1: /data/photos_led);
+    modules: extra fake modules (O1: fwguard)."""
     calls = []
 
     class Pin:
@@ -141,7 +144,18 @@ def run_boot_py(monkeypatch, reset_cause, wake_reason, ext1=0, broken_neopixel=F
     monkeypatch.setitem(sys.modules, "machine", machine)
     monkeypatch.setitem(sys.modules, "neopixel", neopixel)
     monkeypatch.setitem(sys.modules, "time", fake_time)
+    for name, mod in (modules or {}).items():
+        monkeypatch.setitem(sys.modules, name, mod)
     g = {"__name__": "__main__"}
+    if files is not None:
+        import io
+
+        def fake_open(path, *a, **kw):
+            if path not in files:
+                raise OSError(2, "no such file", path)
+            return io.StringIO(files[path])
+
+        g["open"] = fake_open
     exec(compile(BOOT_PY.read_text(), str(BOOT_PY), "exec"), g)
     monkeypatch.undo()
     return g, calls

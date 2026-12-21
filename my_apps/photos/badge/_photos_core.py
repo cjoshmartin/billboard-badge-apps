@@ -6,7 +6,8 @@ photos.py imports it as apps._photos_core.
     wake_kind(reset_cause, wake_reason, ext1_status)  -> "timer", "b", "boot", ...
     ACTIONS[kind], INTERACTIVE                        what a wake does, and if it stays up
     press_color(), progress_lit(), progress_frame()   the LED bar's feedback (F1)
-    battery_from_uv(uv) / is_low(batt, was_low)       GPIO14 sense -> {"mv", "pct", "usb"}
+    scale(color, level)                               the LED brightness setting (O1)
+    battery_from_uv(uv) / is_low(batt, was_low, pct)  GPIO14 sense -> {"mv", "pct", "usb"}
     request(url, token, method, path, black, red)     one bridge call, straight into the planes
     parse_http_date(), weekday(), fmt_since()         the clock comes from the bridge's Date
     predict_wake(), sleep_for_s(), status_text()      the "87% · next 3:05 PM" label (S1)
@@ -109,6 +110,19 @@ STEP_LIT = {"start": 1, "wifi": 2, "download": 3, "refresh": 4}
 REFRESH_EXPECT_MS = 32000
 
 
+LED_LEVEL = 8  # the led_brightness setting that leaves the colours above as they are
+
+
+def scale(color, level=LED_LEVEL):
+    """A colour at the led_brightness setting (0..64; 8 = as above), or None
+    when it comes out dark. Rounds up, so a lit channel stays lit.
+    firmware/badge/boot.py repeats this for the wake colours."""
+    if color is None or level is None or level <= 0:
+        return None
+    c = tuple((x * level + 7) // 8 for x in color)
+    return c if any(c) else None
+
+
 def press_color(kind):
     """The colour for a press or wake, or None (timer, reset, menu: no LEDs)."""
     return PRESS_COLORS.get(kind)
@@ -140,8 +154,9 @@ def progress_frame(color, lit, blink_on=True):
 # 4.20 V, so anything from USB_MV up is USB power, never a cell.
 DIVIDER = 2
 USB_MV = 4270
-LOW_PCT = 10  # below this: "Charge me", no timer
+LOW_PCT = 10  # below this: "Charge me", no timer (the low_battery setting, O1)
 LOW_CLEAR_PCT = 15  # back to normal at or above this (no flapping)
+LOW_HYSTERESIS = LOW_CLEAR_PCT - LOW_PCT
 
 # Single-cell LiPo, resting voltage -> %, as the calendar's cal/power.py
 CURVE = (
@@ -174,11 +189,12 @@ def battery_from_uv(uv):
     return {"mv": mv, "pct": None if usb else pct_from_mv(mv), "usb": usb}
 
 
-def is_low(batt, was_low=False):
-    """Show "Charge me" and drop the timer? Never on USB or an unreadable sense."""
+def is_low(batt, was_low=False, low_pct=LOW_PCT):
+    """Show "Charge me" and drop the timer? Never on USB or an unreadable sense.
+    Below low_pct; once low, back to normal at low_pct + 5."""
     if batt is None or batt["usb"] or batt["pct"] is None:
         return False
-    return batt["pct"] < (LOW_CLEAR_PCT if was_low else LOW_PCT)
+    return batt["pct"] < (low_pct + LOW_HYSTERESIS if was_low else low_pct)
 
 
 # ---------------------------------------------------------------- the bridge
@@ -600,7 +616,7 @@ def draw_label(black, red, text, corner, bottom=0, scale=LABEL_SCALE):
 
 LOG_FIELDS = ("time", "wake", "action", "result", "photo", "mixed", "mv", "pct", "usb",
               "start_ms", "wifi_ms", "dl_ms", "refresh_ms", "cycle_ms", "uptime_ms",
-              "fails", "rssi", "led_ms", "next")
+              "fails", "rssi", "led_ms", "next", "remote", "rm_ms", "fw", "rm_note")
 LOG_HEADER = ",".join(LOG_FIELDS) + "\n"
 LOG_KEEP = 500
 LOG_TRIM_BYTES = 60000  # trim to the last LOG_KEEP lines once the file passes this

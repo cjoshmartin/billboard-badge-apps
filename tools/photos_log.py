@@ -63,7 +63,7 @@ def parse(text):
         out = {}
         for k in core.LOG_FIELDS:
             v = (r.get(k) or "").strip()
-            if k in ("time", "wake", "action", "result", "photo", "next"):
+            if k in ("time", "wake", "action", "result", "photo", "next", "remote", "fw", "rm_note"):
                 out[k] = v
             elif v == "":
                 out[k] = None
@@ -82,8 +82,10 @@ def parse(text):
 
 
 def ok(r):
-    """A good wake: a frame shown, or a Menu - wake into the app menu (no fetch, by design)."""
-    return r["result"].startswith("ok") or r["result"] == "menu"
+    """A good wake: a frame shown, a Menu - wake into the app menu (no fetch, by
+    design), or a wake that installed an update (O1: it restarts, and the new
+    version shows the frame)."""
+    return r["result"].startswith("ok") or r["result"] == "menu" or r["result"].startswith("update ")
 
 
 def on_battery(r):
@@ -160,6 +162,31 @@ def fmt(v, spec="%s"):
     return "" if v is None else spec % v
 
 
+def remote_summary(rows, p):
+    """O1: how the remote file went (remote/badge.json), and the versions run."""
+    read = [r for r in rows if r.get("remote") and r["remote"] not in ("skip", "none")]
+    if not read and not any(r.get("fw") for r in rows):
+        return
+    p("")
+    kinds = {}
+    for r in read:
+        kinds[r["remote"]] = kinds.get(r["remote"], 0) + 1
+    ms = [r["rm_ms"] for r in read if r.get("rm_ms") is not None and r["remote"] in ("same", "changed")]
+    p("remote file: %d reads (%s), %d wakes skipped it%s" % (
+        len(read), ", ".join("%s %d" % kv for kv in sorted(kinds.items())) or "none",
+        sum(1 for r in rows if r.get("remote") == "skip"),
+        ", %.1f s each (median of %d)" % (median(ms) / 1000, len(ms)) if ms else ""))
+    versions = []
+    for r in rows:
+        if r.get("fw") and (not versions or versions[-1] != r["fw"]):
+            versions.append(r["fw"])
+    if versions:
+        p("versions run, oldest first: " + " -> ".join(versions[-6:]))
+    notes = [r for r in rows if r.get("rm_note")]
+    for r in notes[-5:]:
+        p("  %s %s: %s" % (r["time"], r["wake"], r["rm_note"][:100]))
+
+
 def report(rows, interval_s=3600, last=None, out=None):
     out = out or sys.stdout
     p = lambda *a: print(*a, file=out)  # noqa: E731
@@ -185,6 +212,8 @@ def report(rows, interval_s=3600, last=None, out=None):
             p("  %s %s %s: %s" % (r["time"], r["wake"], r["action"], r["result"]))
     else:
         p("failures: none")
+
+    remote_summary(rows, p)
 
     batt = last_battery_run(rows)
     batt_timer = [r for r in batt if r["wake"] == "timer"]

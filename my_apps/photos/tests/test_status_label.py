@@ -266,6 +266,7 @@ def test_request_reads_the_status_corner(server):
 
 
 def test_log_has_the_next_wake():
-    assert core.LOG_FIELDS[-1] == "next"
+    i = core.LOG_FIELDS.index("next")
+    assert core.LOG_FIELDS[:i] == core.LOG_FIELDS[:core.LOG_FIELDS.index("led_ms") + 1]  # after F1's
     cols = core.csv_line({"wake": "timer", "next": "2026-12-21T15:05:00"}).rstrip("\n").split(",")
-    assert cols[-1] == "2026-12-21T15:05:00"
+    assert cols[i] == "2026-12-21T15:05:00"
