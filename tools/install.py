@@ -11,7 +11,8 @@ What goes where:
 * my_apps/<app>/badge/*.py       -> /apps/       for each app named in my_apps/apps.txt
 * my_apps/<app>/data/**          -> /data/       (optional, per app)
 * secrets/<name>.json            -> /data/<name>.json, for the names in SECRETS below
-* /version.json                  what's installed (O1): {"ref", "commit", "dirty", "source": "usb"}
+* /version.json                  what's installed (O1, R1):
+                                 {"version", "ref", "commit", "dirty", "source": "usb"}
 
 Only files whose sha256 differs are written. Nothing on the badge is deleted
 (the factory image's /data/graphics and /data/gallery aren't in git), except
@@ -19,11 +20,14 @@ Only files whose sha256 differs are written. Nothing on the badge is deleted
 what you install is what runs, with nothing to roll back to.
 Files the firmware keeps state in (CREATE_ONLY) are written only when missing.
 
-/version.json names the release tag (badge-N) at HEAD when the files installed
-are clean, else the short commit sha (with "-dirty" if they differ from it).
-remote/badge.json's "firmware" line is compared with it: install from a clean
-checkout of the tag the line names, or the badge installs that tag itself at
-its next remote check (remote/RELEASING.md).
+/version.json's "version" is semver from `git describe` (R1): "1.2.0" on a
+clean checkout of the release tag v1.2.0, else "1.2.0+3.gabc1234" (3 commits
+after v1.2.0; ".dirty" added if the files differ from the commit), or
+"0.0.0+N.g<sha>" before the first release. Semver ignores the part after
+"+" when comparing, so a badge following the latest release (remote/badge.json
+without a "firmware" pin) keeps a dev install until a release newer than its
+base comes out; a pin replaces anything that isn't exactly that version
+(remote/RELEASING.md). "ref" is the tag, or the short sha.
 
 It refuses to touch a badge whose chip id isn't the one recorded in
 tools/badges.local.json (gitignored), so the calendar badge is never written to.
@@ -33,6 +37,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -89,20 +94,37 @@ def git(*args):
         return ""
 
 
+RELEASE_TAG = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+
+
+def describe():
+    """(the last release tag's version or None, commits since it, short sha),
+    from `git describe`; test tags (v1.2.0-test.1) don't count."""
+    sha = git("rev-parse", "--short=7", "HEAD") or "unknown"
+    d = git("describe", "--tags", "--long", "--abbrev=7", "--match", "v[0-9]*", "--exclude", "*-*")
+    if d.count("-") >= 2:
+        tag, n, g = d.rsplit("-", 2)
+        if RELEASE_TAG.match(tag) and n.isdigit() and g.startswith("g"):
+            return tag[1:], int(n), g[1:]
+    n = git("rev-list", "--count", "HEAD")
+    return None, int(n) if n.isdigit() else 0, sha
+
+
 def version_doc(files=None):
-    """/version.json for an install from this checkout (O1): the release tag
-    at HEAD if every file installed is as committed, else the short sha."""
+    """/version.json for an install from this checkout (O1, R1): the semver
+    (see the top of this file) and the release tag at HEAD if every file
+    installed is as committed, else the short sha."""
     files = plan(secrets=False) if files is None else files
     commit = git("rev-parse", "HEAD")
     paths = sorted(str(p.relative_to(ROOT)) for p in files.values())
     dirty = bool(git("status", "--porcelain", "--", *paths)) if paths else False
-    tags = [t for t in git("tag", "--points-at", "HEAD").split() if t]
-    tags.sort(key=lambda t: (not t.startswith("badge-"), t))  # a release tag first
-    if tags and not dirty:
-        ref = tags[0]
+    base, n, sha = describe()
+    if base and n == 0 and not dirty:
+        version, ref = base, "v" + base
     else:
+        version = "%s+%d.g%s%s" % (base or "0.0.0", n, sha, ".dirty" if dirty else "")
         ref = (commit[:12] or "unknown") + ("-dirty" if dirty else "")
-    return {"v": 1, "ref": ref, "commit": commit, "dirty": dirty, "source": "usb"}
+    return {"v": 1, "version": version, "ref": ref, "commit": commit, "dirty": dirty, "source": "usb"}
 
 
 def apps():
@@ -158,7 +180,7 @@ def main():
             vpath = Path(tempfile.mkdtemp(prefix="install-ver-")) / "version.json"
             vpath.write_text(json.dumps(ver, sort_keys=True))
             files[VERSION] = vpath
-            print(f"version {ver['ref']}" + (" (files differ from the commit)" if ver["dirty"] else ""))
+            print(f"version {ver['version']} ({ver['ref']})" + (" (files differ from the commit)" if ver["dirty"] else ""))
             remote = b.fs_hashes(list(files) + [UPD + "/state.json"])
             pending = remote.pop(UPD + "/state.json", None) is not None
             if pending:

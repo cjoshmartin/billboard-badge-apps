@@ -1,28 +1,32 @@
 #!/usr/bin/env python3
-"""Build an update for the badge: a manifest and one bundle (O1).
+"""Build an update for the badge: a manifest and one bundle (O1, R1).
 
-    tools/make_manifest.py build --ref badge-2 --out _build      # from this checkout
-    tools/make_manifest.py check _build/builds/badge-2           # re-hash a build
+    tools/make_manifest.py build --version 1.2.0 --out _build    # from this checkout
+    tools/make_manifest.py check _build/builds/v1.2.0            # re-hash a build
 
 `build` takes exactly the files tools/install.py copies from git
 (firmware/badge/**, the apps in my_apps/apps.txt and their data), adds
-/version.json {"ref", "commit", "source": "github"} and leaves out what only a
+/version.json {"version", "ref": "v<version>", "commit", "source": "github"}
+and leaves out what only a
 USB install may write: /fwguard.py (the rollback), the stock art in
 /data/gallery and /data/graphics (2.3 MB), and the files the firmware keeps
 state in (/data/panel_config.json and the other CREATE_ONLY files). Secrets
 are never in it: they aren't in git. Every other path must belong to one of
 fwguard.py's units, or the build fails. It writes
 
-    <out>/builds/<ref>/manifest.json   {"v": 1, "ref", "commit", "built",
-                                        "bundle": {"path", "size", "sha256"},
-                                        "files": [{"path", "size", "sha256"}, ...]}
-    <out>/builds/<ref>/bundle.bin      every file, back to back, in manifest order
+    <out>/builds/v<version>/manifest.json  {"v": 1, "version", "ref", "commit", "built",
+                                           "bundle": {"path", "size", "sha256"},
+                                           "files": [{"path", "size", "sha256"}, ...]}
+    <out>/builds/v<version>/bundle.bin     every file, back to back, in manifest order
 
 The badge (apps/_remote.py) fetches both from the badge-builds branch over
 verified TLS, checks each file's sha256 while it writes /upd/new/, and only
 then lets fwguard.py swap them in. The GitHub workflow
-.github/workflows/badge-build.yml runs `build` for every pushed tag (or a sha,
-by hand) and commits builds/<ref>/ to the badge-builds branch.
+.github/workflows/release.yml runs `build` for every release
+(tools/release.py) and commits builds/v<version>/ to the badge-builds branch.
+
+badge_path() tells which repo files end up in a build: tools/release.py
+makes a release only for merges that change one of them (or my_apps/apps.txt).
 """
 
 import argparse
@@ -40,7 +44,9 @@ sys.path.insert(0, HERE)
 import install  # noqa: E402
 
 sys.path.insert(0, os.path.join(str(install.ROOT), "firmware", "badge"))
+sys.path.insert(0, os.path.join(str(install.ROOT), "my_apps", "photos", "badge"))
 import fwguard  # noqa: E402
+import _remote  # noqa: E402  (the badge's own semver parsing)
 
 MAX_BUILD = 1024 * 1024  # a sanity cap: the update set is ~0.35 MB
 USB_ONLY_FILES = {"/fwguard.py"} | set(install.CREATE_ONLY)
@@ -74,19 +80,40 @@ def files_for(root=None):
     return out
 
 
+def badge_path(src, apps):
+    """The badge path a repo file (posix, relative to the repo root) becomes
+    in a build, or None if it isn't in one. `apps`: my_apps/apps.txt's
+    names. Mirrors install.plan() and files_for() (test_r1_release.py checks)."""
+    parts = src.split("/")
+    if install.SKIP_NAMES & set(parts):
+        return None
+    out = None
+    if src.startswith("firmware/badge/") and len(parts) > 2:
+        out = "/" + "/".join(parts[2:])
+    elif len(parts) >= 4 and parts[0] == "my_apps" and parts[1] in apps:
+        if parts[2] == "badge" and len(parts) == 4 and parts[3].endswith(".py"):
+            out = "/apps/" + parts[3]
+        elif parts[2] == "data":
+            out = "/data/" + "/".join(parts[3:])
+    if out is None or out in USB_ONLY_FILES or any(out.startswith(d) for d in USB_ONLY_DIRS):
+        return None
+    return out
+
+
 def sha256_bytes(b):
     return hashlib.sha256(b).hexdigest()
 
 
-def valid_ref(ref):
-    return bool(ref) and ".." not in ref and not ref.startswith(("/", "-")) and len(ref) <= 64 and all(
-        (c.isalnum() and c.isascii()) or c in "._-/" for c in ref)
+def valid_version(v):
+    """A release version: X.Y.Z or X.Y.Z-pre (no leading v, no build metadata)."""
+    return bool(v) and "+" not in v and not v.startswith("v") and _remote.parse_version(v) is not None
 
 
-def build(ref, out, root=None, commit=None, now=None):
-    """Write builds/<ref>/manifest.json and bundle.bin under `out`. Returns the manifest."""
-    if not valid_ref(ref):
-        raise BuildError("bad ref %r" % ref)
+def build(version, out, root=None, commit=None, now=None):
+    """Write builds/v<version>/manifest.json and bundle.bin under `out`. Returns the manifest."""
+    if not valid_version(version):
+        raise BuildError("bad version %r (X.Y.Z, no v)" % version)
+    ref = "v" + version
     root = root or str(install.ROOT)
     if commit is None:
         commit = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True,
@@ -96,8 +123,8 @@ def build(ref, out, root=None, commit=None, now=None):
         local = files_for(root)
         ver = os.path.join(tmp, "version.json")
         with open(ver, "w") as f:
-            json.dump({"v": 1, "ref": ref, "commit": commit, "dirty": False, "source": "github"}, f,
-                      sort_keys=True)
+            json.dump({"v": 1, "version": version, "ref": ref, "commit": commit, "dirty": False,
+                       "source": "github"}, f, sort_keys=True)
         local[install.VERSION] = ver
         dest = os.path.join(out, "builds", ref)
         os.makedirs(dest, exist_ok=True)
@@ -113,7 +140,7 @@ def build(ref, out, root=None, commit=None, now=None):
         if total > MAX_BUILD:
             raise BuildError("build is %d bytes, over the %d cap" % (total, MAX_BUILD))
         man = {
-            "v": 1, "ref": ref, "commit": commit,
+            "v": 1, "version": version, "ref": ref, "commit": commit,
             "built": (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "bundle": {"path": "bundle.bin", "size": total, "sha256": whole.hexdigest()},
             "files": files,
@@ -160,8 +187,8 @@ def check(build_dir):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    b = sub.add_parser("build", help="write builds/<ref>/manifest.json and bundle.bin")
-    b.add_argument("--ref", required=True, help="the tag (or sha) the firmware line will name")
+    b = sub.add_parser("build", help="write builds/v<version>/manifest.json and bundle.bin")
+    b.add_argument("--version", required=True, help="the release's semver, without the v")
     b.add_argument("--out", required=True)
     b.add_argument("--commit", help="default: git rev-parse HEAD")
     c = sub.add_parser("check", help="re-hash a build directory")
@@ -169,7 +196,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         if args.cmd == "build":
-            man = build(args.ref, args.out, commit=args.commit)
+            man = build(args.version, args.out, commit=args.commit)
             print("built %s (%s): %d files, %d bytes" % (man["ref"], man["commit"][:12], len(man["files"]),
                                                          man["bundle"]["size"]))
         else:

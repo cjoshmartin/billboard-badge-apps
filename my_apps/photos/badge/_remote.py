@@ -8,7 +8,7 @@ few hours, or at once with a press of User B. Nothing here ever fails a wake.
 
     {"v": 1, "interval_s": 3600, "awake_s": 60, "led_brightness": 8,
      "low_battery": 10, "status_label": true, "check_every": 3,
-     "refresh": 2, "firmware": "badge-2"}
+     "refresh": 2, "firmware": "1.2.0"}
 
 Every key but "v" is optional. **A key that's there wins over the badge's own
 setting (/data/photos.json); take it out and the badge's own setting is
@@ -28,14 +28,24 @@ badge's own files.
                   always read it)
   refresh         any number or short text; a new value forces one clean
                   redraw (the panel goes white, then the picture comes back)
-  firmware        a tag or commit sha with a build on the badge-builds branch
-                  (.github/workflows/badge-build.yml). Installed when it differs
-                  from /version.json; see /fwguard.py for the swap and rollback
+  firmware        which release to run (R1, D-30). Absent or "latest": the
+                  newest release, read from latest.json on the badge-builds
+                  branch, installed when it's newer (semver) than
+                  /version.json. "1.2.0" (or "v1.2.0"): exactly that release,
+                  older too (a pin). Anything else: no updates, with a note.
+                  Releases are made by .github/workflows/release.yml on every
+                  merge to main that changes the badge's files; see
+                  /fwguard.py for the swap and rollback
+
+A release that rolled back is remembered (/data/remote_state.json "fw_bad")
+and not tried again while following "latest": only a newer release is. A pin
+to it tries it again only if the line said something else since the
+rollback, so a bad release never loops.
 
 Files: /data/remote.json (the last good overrides), /data/remote_state.json
-(the refresh value seen, the last firmware failure, the last result logged),
-/version.json (what's installed), /upd/ (fwguard.py), /data/certs/ (the
-pinned roots for raw.githubusercontent.com).
+(the refresh value seen, the last firmware failure, bad releases, the last
+result logged), /version.json (what's installed: "version" is semver), /upd/
+(fwguard.py), /data/certs/ (the pinned roots for raw.githubusercontent.com).
 """
 
 import json
@@ -47,7 +57,8 @@ REPO = "cjoshmartin/billboard-badge-apps"
 HOST = "raw.githubusercontent.com"
 BRANCH = "main"
 FILE = "remote/badge.json"
-BUILDS = "badge-builds"  # the branch the build workflow writes builds/<ref>/ to
+BUILDS = "badge-builds"  # the branch the release workflow writes builds/v<version>/ to
+LATEST = "latest.json"  # on BUILDS: {"v": 1, "version": "1.2.0", "tag": "v1.2.0", ...}, written last
 CACHE_PATH = "/data/remote.json"
 STATE_PATH = "/data/remote_state.json"
 VERSION_PATH = "/version.json"
@@ -59,6 +70,8 @@ MAX_MANIFEST = 32 * 1024
 FILE_VERSION = 1
 NONCE_MAX = 40
 REF_MAX = 64
+MAX_LATEST = 1024
+BAD_MAX = 8  # bad releases remembered
 FW_RETRY_S = 24 * 3600  # a failed install is tried again after this (or on a button wake)
 FW_MIN_PCT = 20  # on battery, don't start an install below this
 FREE_MARGIN = 64 * 1024
@@ -93,18 +106,98 @@ class FwError(Exception):
 # ---------------------------------------------------------------- validation (pure)
 
 
-def valid_ref(v):
-    """A tag or sha: letters, digits, . _ - /, no '..', <= 64 chars."""
-    if not isinstance(v, str) or not 1 <= len(v) <= REF_MAX or ".." in v or v[0] in "/-":
-        return False
-    for ch in v:
-        if not (ch.isalpha() or ch.isdigit() or ch in "._-/") or ord(ch) > 127:
-            return False
-    return True
-
-
 def _is_int(x):
     return isinstance(x, int) and not isinstance(x, bool)
+
+
+# ---------------------------------------------------------------- versions (semver 2.0.0, pure)
+
+
+def _ident_ok(i, numeric_rule):
+    if not i:
+        return False
+    for ch in i:
+        if not (ch.isdigit() or ch.isalpha() or ch == "-") or ord(ch) > 127:
+            return False
+    # a numeric pre-release identifier has no leading zero (build metadata may)
+    return not (numeric_rule and i.isdigit() and len(i) > 1 and i[0] == "0")
+
+
+def parse_version(s):
+    """'1.2.3', 'v1.2.3', '1.2.3-test.1', '1.2.3+4.gabc1234' -> (major, minor,
+    patch, pre-release identifiers, build metadata), or None if it isn't
+    semver. Pre-release identifiers are ints where numeric."""
+    if not isinstance(s, str) or len(s) > REF_MAX:
+        return None
+    s = s.strip()
+    if s[:1] in ("v", "V"):
+        s = s[1:]
+    core, plus, build = s.partition("+")
+    if plus and not all(_ident_ok(i, False) for i in build.split(".")):
+        return None
+    core, dash, pre = core.partition("-")
+    nums = core.split(".")
+    if len(nums) != 3:
+        return None
+    out = []
+    for n in nums:
+        if not n or not n.isdigit() or (len(n) > 1 and n[0] == "0") or ord(max(n)) > 127:
+            return None
+        out.append(int(n))
+    pres = ()
+    if dash:
+        ids = pre.split(".")
+        if not all(_ident_ok(i, True) for i in ids):
+            return None
+        pres = tuple(int(i) if i.isdigit() else i for i in ids)
+    return (out[0], out[1], out[2], pres, build if plus else "")
+
+
+def norm_version(s):
+    """A version as the badge writes it: no leading v, no spaces. None if not semver."""
+    if parse_version(s) is None:
+        return None
+    s = s.strip()
+    return s[1:] if s[:1] in ("v", "V") else s
+
+
+def _cmp(a, b):
+    return (a > b) - (a < b)
+
+
+def cmp_versions(a, b):
+    """Semver precedence: -1, 0 or 1. Build metadata is ignored (1.2.0+3.gabc
+    == 1.2.0); a pre-release is lower than its release (1.2.0-test.1 <
+    1.2.0); numeric identifiers compare as numbers and below text ones.
+    Raises ValueError for something that isn't semver."""
+    pa, pb = parse_version(a), parse_version(b)
+    if pa is None or pb is None:
+        raise ValueError("not semver: %r, %r" % (a, b))
+    c = _cmp(pa[:3], pb[:3])
+    if c:
+        return c
+    xa, xb = pa[3], pb[3]
+    if not xa or not xb:
+        return _cmp(not xa, not xb)  # no pre-release ranks higher
+    for x, y in zip(xa, xb):
+        if x == y:
+            continue
+        xi, yi = isinstance(x, int), isinstance(y, int)
+        if xi and yi:
+            return _cmp(x, y)
+        if xi or yi:
+            return -1 if xi else 1
+        return _cmp(x, y)
+    return _cmp(len(xa), len(xb))
+
+
+def fw_line(ov):
+    """What the firmware line asks for: "latest" (also when absent), a
+    version ("1.2.0"), or None (a value that's neither: don't update)."""
+    f = (ov or {}).get("firmware")
+    if f is None or f == "latest":
+        return "latest"
+    return norm_version(f)
 
 
 def parse_doc(doc):
@@ -140,10 +233,15 @@ def parse_doc(doc):
             notes.append("refresh %r ignored: a number or short text" % (r,))
     if "firmware" in doc:
         f = doc["firmware"].strip() if isinstance(doc["firmware"], str) else None
-        if f and valid_ref(f):
-            ov["firmware"] = f
+        if f and f.lower() == "latest":
+            ov["firmware"] = "latest"
+        elif f and norm_version(f):
+            ov["firmware"] = norm_version(f)
         else:
-            notes.append("firmware %r ignored: a tag or commit sha" % (doc["firmware"],))
+            # Kept (so the badge holds its version) rather than dropped, which
+            # would mean "latest": a typo in a pin must not install anything
+            ov["firmware"] = str(doc["firmware"])[:REF_MAX]
+            notes.append("firmware %r isn't a version or \"latest\": not updating" % (doc["firmware"],))
     return ov, notes
 
 
@@ -181,48 +279,58 @@ def check_due(wake, since, every):
     return since + 1 >= every
 
 
-def matches(ref, inst):
-    """Does the firmware line name what's installed (/version.json)?"""
-    if not ref or not isinstance(inst, dict):
-        return False
-    if ref == inst.get("ref"):
-        return True
-    commit = inst.get("commit") or ""
-    r = ref.lower()
-    return len(r) >= 7 and all(c in "0123456789abcdef" for c in r) and commit.startswith(r) \
-        and not inst.get("dirty")
+def installed_version(inst):
+    """/version.json's semver, or None (an O1-era install, or none at all)."""
+    v = (inst or {}).get("version") if isinstance(inst, dict) else None
+    return norm_version(v) if isinstance(v, str) else None
 
 
-def update_wanted(ov, inst, last, st, now, button=False, bat=None, pending=None):
-    """(ref or None, why): should this wake install a firmware build?"""
-    ref = (ov or {}).get("firmware")
-    if not ref:
-        return None, "no firmware line"
-    if matches(ref, inst):
-        return None, "current"
+def update_wanted(ov, inst, st, now, button=False, bat=None, pending=None, latest=None):
+    """(version or None, why): should this wake install a release?
+    `latest`: latest.json's version (only read when following "latest"), or
+    None when there's no release yet. `st`: /data/remote_state.json, with
+    "fw_bad" {version: the firmware line when it rolled back, or "" once the
+    line has said something else since}."""
+    line = fw_line(ov)
+    have = installed_version(inst)
+    bad = (st or {}).get("fw_bad") or {}
+    if line is None:
+        return None, "the firmware line %r isn't a version or \"latest\"" % ((ov or {}).get("firmware"),)
+    if line == "latest":
+        if latest is None:
+            return None, "no release yet"
+        want = latest
+        if have is not None and cmp_versions(want, have) <= 0:
+            return None, "current"  # the same, or a newer dev install over USB
+        if want in bad:
+            return None, "%s rolled back: waiting for a newer release" % want
+    else:
+        want = line
+        if have == want:
+            return None, "current"  # a pin means exactly this version
+        if want in bad and bad[want] == line:
+            return None, "%s rolled back: change the firmware line to try again" % want
     if pending:
         return None, "an update is still in its trial (%s)" % pending
-    if isinstance(last, dict) and last.get("result") == "rolled_back" and last.get("ref") == ref:
-        return None, "rolled back: change the firmware line to try again"
     f = (st or {}).get("fw_fail")
-    if isinstance(f, dict) and f.get("ref") == ref and now - (f.get("at") or 0) < FW_RETRY_S and not button:
+    if isinstance(f, dict) and f.get("ref") == want and now - (f.get("at") or 0) < FW_RETRY_S and not button:
         return None, "failed %s ago, retry later" % _ago(now - (f.get("at") or 0))
     if bat and not bat.get("usb") and bat.get("pct") is not None and bat["pct"] < FW_MIN_PCT:
         return None, "battery under %d%%" % FW_MIN_PCT
-    return ref, "update"
+    return want, "update"
 
 
 def _ago(s):
     return "%dh" % (s // 3600) if s >= 3600 else "%dm" % (s // 60)
 
 
-def check_manifest(doc, ref):
+def check_manifest(doc, version):
     """A build's manifest.json -> (files, units, total bytes). Raises FwError.
     files: [(path, size, sha256 hex)] in bundle order."""
     if not isinstance(doc, dict) or doc.get("v") != 1:
         raise FwError("manifest: not v1")
-    if doc.get("ref") != ref:
-        raise FwError("manifest: for %r, not %r" % (doc.get("ref"), ref))
+    if doc.get("version") != version:
+        raise FwError("manifest: for %r, not %r" % (doc.get("version"), version))
     files = doc.get("files")
     if not isinstance(files, list) or not files:
         raise FwError("manifest: no files")
@@ -302,7 +410,9 @@ def installed():
 
 
 def installed_ref():
-    return (installed() or {}).get("ref")
+    """For the log: the semver, or an O1-era install's ref."""
+    inst = installed() or {}
+    return installed_version(inst) or inst.get("ref")
 
 
 # ---------------------------------------------------------------- the clock (TLS needs the date)
@@ -547,8 +657,29 @@ def file_path(branch=None):
     return "/%s/refs/heads/%s/%s" % (REPO, branch or BRANCH, FILE)
 
 
-def build_path(ref, name):
-    return "/%s/refs/heads/%s/builds/%s/%s" % (REPO, BUILDS, ref, name)
+def build_path(version, name):
+    return "/%s/refs/heads/%s/builds/v%s/%s" % (REPO, BUILDS, version, name)
+
+
+def latest_path():
+    return "/%s/refs/heads/%s/%s" % (REPO, BUILDS, LATEST)
+
+
+def fetch_latest(getter=None):
+    """latest.json's version, or None if there's no release yet. Raises."""
+    status, body = (getter or get_bytes)(latest_path(), MAX_LATEST)
+    if status == 404:
+        return None
+    if status != 200:
+        raise RemoteError("latest.json: HTTP %d" % status)
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        raise RemoteError("latest.json: not JSON")
+    v = norm_version(doc.get("version")) if isinstance(doc, dict) and doc.get("v") == 1 else None
+    if v is None:
+        raise RemoteError("latest.json: no version")
+    return v
 
 
 def _ticks():
@@ -637,8 +768,10 @@ def mark_refreshed(ov=None):
     return False
 
 
-def report_last():
+def report_last(line=None):
     """fwguard's last result (installed, ok, rolled back) as a note, once.
+    A rollback goes into "fw_bad" (with the firmware line it was tried
+    under); a version that finished a wake comes out of it.
     -> (last doc or None, note or None)."""
     last = fwguard.read_json(fwguard.LAST)
     if not isinstance(last, dict):
@@ -648,34 +781,73 @@ def report_last():
     if st.get("reported") == key:
         return last, None
     st["reported"] = key
+    ref = last.get("ref")
+    bad = st.get("fw_bad") or {}
+    if last.get("result") == "rolled_back" and ref:
+        tried = st.get("fw_try") or {}
+        bad[ref] = tried.get("line") if tried.get("version") == ref else (line or "latest")
+        while len(bad) > BAD_MAX:  # forget the oldest version
+            old = None
+            for v in bad:
+                if old is None or (parse_version(v) and parse_version(old) and cmp_versions(v, old) < 0):
+                    old = v
+            bad.pop(old)
+    elif last.get("result") == "ok":
+        bad.pop(ref, None)
+    if bad:
+        st["fw_bad"] = bad
+    else:
+        st.pop("fw_bad", None)
     save_state(st)
-    note = "fw %s %s (was %s)" % (last.get("result") or "?", last.get("ref"),
-                                  (last.get("from") or {}).get("ref"))
+    note = "fw %s %s (was %s)" % (last.get("result") or "?", ref, (last.get("from") or {}).get("ref"))
     return last, note
 
 
-def firmware_step(ov, now, button=False, bat=None, feed=None, carry=None, getter=None, opener=None):
-    """Decide, and stage a build if one is wanted.
-    -> (staged ref or None, why, [notes]). Staged: the caller resets, and
-    fwguard swaps it in on the way up."""
+def firmware_step(ov, now, button=False, bat=None, feed=None, carry=None, getter=None, opener=None,
+                  online=True):
+    """Decide, and stage a release if one is wanted. Reads latest.json when
+    the firmware line follows "latest". `online`: this wake reached GitHub
+    (False: nothing is tried).
+    -> (staged version or None, why, [notes]). Staged: the caller resets,
+    and fwguard swaps it in on the way up."""
     notes = []
-    last, note = report_last()
+    line = fw_line(ov)
+    last, note = report_last(line)
     if note:
         notes.append(note)
-    inst = installed()
     st = load_state()
-    ref, why = update_wanted(ov, inst, last, st, now, button, bat, fwguard.pending())
-    if ref is None:
-        if why not in ("no firmware line", "current"):
-            notes.append("fw not installing %s: %s" % ((ov or {}).get("firmware"), why))
+    bad = st.get("fw_bad") or {}
+    if any(v and v != line for v in bad.values()):
+        # the line has said something else since these rolled back: a pin
+        # to one of them now means "try it again"
+        for k in bad:
+            if bad[k] != line:
+                bad[k] = ""
+        save_state(st)
+    if not online:
+        return None, "offline", notes
+    latest = None
+    if line == "latest":
+        try:
+            latest = fetch_latest(getter)
+        except Exception as e:
+            notes.append("fw latest.json: %r" % (e,))
+            return None, "latest unreadable", notes
+    inst = installed()
+    want, why = update_wanted(ov, inst, st, now, button, bat, fwguard.pending(), latest)
+    if want is None:
+        if why not in ("current", "no release yet"):
+            notes.append("fw not installing: %s" % why)
         return None, why, notes
+    st["fw_try"] = {"version": want, "line": line}
+    save_state(st)
     try:
-        stage(ref, inst, feed=feed, carry=carry, getter=getter, opener=opener)
+        stage(want, inst, feed=feed, carry=carry, getter=getter, opener=opener)
     except Exception as e:
         st = load_state()
-        st["fw_fail"] = {"ref": ref, "at": now, "why": repr(e)[:120]}
+        st["fw_fail"] = {"ref": want, "at": now, "why": repr(e)[:120]}
         save_state(st)
-        notes.append("fw %s not installed: %r" % (ref, e))
+        notes.append("fw %s not installed: %r" % (want, e))
         try:
             fwguard.rmtree(fwguard.NEW)
         except Exception:
@@ -684,8 +856,8 @@ def firmware_step(ov, now, button=False, bat=None, feed=None, carry=None, getter
     st = load_state()
     st.pop("fw_fail", None)
     save_state(st)
-    notes.append("fw %s staged: restarting" % ref)
-    return ref, "staged", notes
+    notes.append("fw %s staged (%s): restarting" % (want, "latest" if line == "latest" else "pinned"))
+    return want, "staged", notes
 
 
 def _free_bytes():
@@ -697,9 +869,9 @@ def _free_bytes():
 
 
 def stage(ref, inst, feed=None, carry=None, getter=None, opener=None):
-    """Download the build for `ref` into /upd/new/, check every file, then
-    write fwguard's journal ("staged"). Raises FwError/RemoteError; on any
-    failure nothing live has changed."""
+    """Download the build for version `ref` (builds/v<ref>/) into /upd/new/,
+    check every file, then write fwguard's journal ("staged"). Raises
+    FwError/RemoteError; on any failure nothing live has changed."""
     import binascii
     import hashlib
 
@@ -710,7 +882,7 @@ def stage(ref, inst, feed=None, carry=None, getter=None, opener=None):
         fwguard.rmtree(d)
     status, body = (getter or get_bytes)(build_path(ref, "manifest.json"), MAX_MANIFEST)
     if status == 404:
-        raise FwError("no build for %r (did the badge-build workflow finish?)" % ref)
+        raise FwError("no build for %r (did the release workflow finish?)" % ref)
     if status != 200:
         raise FwError("manifest: HTTP %d" % status)
     try:
@@ -765,12 +937,12 @@ def stage(ref, inst, feed=None, carry=None, getter=None, opener=None):
     boot_src = None
     check_compiles("main.py", _read_text(fwguard.NEW + "/main.py"))
     ver = fwguard.read_json(fwguard.NEW + VERSION_PATH)
-    if not isinstance(ver, dict) or ver.get("ref") != ref:
+    if not isinstance(ver, dict) or ver.get("version") != ref:
         raise FwError("the build's version.json isn't for %r" % ref)
     feed()
     fwguard.write_json(fwguard.STATE, {
         "v": 1, "phase": "staged", "ref": ref, "commit": man.get("commit"), "units": units,
-        "from": {"ref": (inst or {}).get("ref"), "commit": (inst or {}).get("commit")},
+        "from": {"ref": installed_version(inst) or (inst or {}).get("ref"), "commit": (inst or {}).get("commit")},
         "carry": carry})
     print("remote: staged %s: %d files, %d bytes, units %s" % (ref, len(files), total, ",".join(units)))
     return units

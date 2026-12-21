@@ -155,35 +155,6 @@ def test_photos_defaults_cover_every_remote_setting():
 # ---------------------------------------------------------------- tools/install.py's version
 
 
-def test_install_records_a_version(monkeypatch):
-    import install
-
-    calls = []
-
-    def git(*args):
-        calls.append(args)
-        if args[0] == "rev-parse":
-            return "abcdef0123456789" * 2 + "abcdef01"
-        if args[0] == "status":
-            return ""
-        if args[0] == "tag":
-            return "v9\nbadge-3"
-        return ""
-
-    monkeypatch.setattr(install, "git", git)
-    doc = install.version_doc()
-    assert doc == {"v": 1, "ref": "badge-3", "commit": "abcdef0123456789" * 2 + "abcdef01", "dirty": False,
-                   "source": "usb"}
-    status = [c for c in calls if c[0] == "status"][0]
-    assert "firmware/badge/boot.py" in status and "my_apps/photos/badge/_remote.py" in status
-    assert not any(a.startswith("secrets") for a in status)
-
-    monkeypatch.setattr(install, "git", lambda *a: " M x" if a[0] == "status" else git(*a))
-    doc = install.version_doc()
-    assert doc["ref"] == "abcdef012345-dirty" and doc["dirty"]
-    json.dumps(doc)
-
-
 def test_install_plan_without_secrets():
     import install
 

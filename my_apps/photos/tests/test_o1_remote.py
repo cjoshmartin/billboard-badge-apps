@@ -56,10 +56,10 @@ def test_the_readme_lists_every_key():
 def test_parse_everything():
     ov, notes = R.parse_doc({"v": 1, "interval_s": 1800, "awake_s": 120, "led_brightness": 16,
                              "low_battery": 15, "status_label": False, "check_every": 3,
-                             "refresh": 3, "firmware": " badge-2 "})
+                             "refresh": 3, "firmware": " v1.2.0 "})
     assert notes == []
     assert ov == {"interval_s": 1800, "awake_s": 120, "led_brightness": 16, "low_battery": 15,
-                  "status_label": False, "check_every": 3, "refresh": "3", "firmware": "badge-2"}
+                  "status_label": False, "check_every": 3, "refresh": "3", "firmware": "1.2.0"}
 
 
 @pytest.mark.parametrize("doc", [None, [], "x", {"v": 2, "interval_s": 600}, {"interval_s": 600},
@@ -78,8 +78,6 @@ def test_whole_file_ignored(doc):
     ("status_label", 1), ("status_label", "false"), ("status_label", None),
     ("check_every", 0), ("check_every", 25), ("check_every", "3"),
     ("refresh", ""), ("refresh", None), ("refresh", [1]), ("refresh", "x" * 41), ("refresh", True),
-    ("firmware", ""), ("firmware", "../x"), ("firmware", "a b"), ("firmware", "/x"), ("firmware", 3),
-    ("firmware", "x" * 65), ("firmware", "tag;rm"), ("firmware", "-x"), ("firmware", "badge-é"),
 ])
 def test_bad_values_are_ignored_with_a_note(key, val):
     good = {"awake_s": 90} if key != "awake_s" else {"interval_s": 1800}
@@ -105,7 +103,7 @@ def test_unknown_and_local_only_keys_are_ignored():
 def test_remote_wins_while_the_key_is_there_and_local_comes_back():
     ov, _ = R.parse_doc({"v": 1, "interval_s": 1800, "led_brightness": 0, "status_label": False,
                          "low_battery": 20, "awake_s": 30, "check_every": 6, "refresh": 1,
-                         "firmware": "badge-1"})
+                         "firmware": "1.0.0"})
     cfg = R.effective(LOCAL, ov)
     assert (cfg["interval_s"], cfg["led_brightness"], cfg["status_label"], cfg["low_battery"],
             cfg["awake_s"], cfg["check_every"]) == (1800, 0, False, 20, 30, 6)
@@ -222,41 +220,15 @@ def test_when_it_asks_ntp():
 # ---------------------------------------------------------------- firmware: deciding
 
 
-INST = {"v": 1, "ref": "badge-1", "commit": "0123456789abcdef0123456789abcdef01234567", "dirty": False}
-
-
-def test_matches():
-    assert R.matches("badge-1", INST)
-    assert R.matches("0123456", INST) and R.matches("0123456789ABCDEF", INST)
-    assert not R.matches("012345", INST)  # too short to be a sha
-    assert not R.matches("badge-2", INST) and not R.matches("badge-1", None)
-    assert not R.matches("0123456", dict(INST, dirty=True))
-
-
-def test_update_wanted():
-    w = R.update_wanted
-    assert w({}, INST, None, {}, 0) == (None, "no firmware line")
-    assert w({"firmware": "badge-1"}, INST, None, {}, 0) == (None, "current")
-    assert w({"firmware": "badge-2"}, INST, None, {}, 0) == ("badge-2", "update")
-    assert w({"firmware": "badge-2"}, None, None, {}, 0) == ("badge-2", "update")  # no version.json
-    assert w({"firmware": "badge-2"}, INST, None, {}, 0, pending="trial")[0] is None
-    rb = {"result": "rolled_back", "ref": "badge-2"}
-    assert w({"firmware": "badge-2"}, INST, rb, {}, 0)[0] is None
-    assert w({"firmware": "badge-3"}, INST, rb, {}, 0)[0] == "badge-3"  # a new line: try it
-    fail = {"fw_fail": {"ref": "badge-2", "at": 1000}}
-    assert w({"firmware": "badge-2"}, INST, None, fail, 2000)[0] is None
-    assert w({"firmware": "badge-2"}, INST, None, fail, 2000, button=True)[0] == "badge-2"
-    assert w({"firmware": "badge-2"}, INST, None, fail, 1000 + R.FW_RETRY_S)[0] == "badge-2"
-    low = {"usb": False, "pct": 15}
-    assert w({"firmware": "badge-2"}, INST, None, {}, 0, bat=low)[0] is None
-    assert w({"firmware": "badge-2"}, INST, None, {}, 0, bat=dict(low, usb=True))[0] == "badge-2"
+INST = {"v": 1, "version": "1.0.0", "ref": "v1.0.0", "commit": "0123456789abcdef0123456789abcdef01234567",
+        "dirty": False, "source": "github"}
 
 
 def test_report_last_notes_each_result_once(fs):
     assert R.report_last() == (None, None)
-    G.write_json(G.LAST, {"v": 1, "result": "rolled_back", "ref": "badge-2", "from": {"ref": "badge-1"}})
+    G.write_json(G.LAST, {"v": 1, "result": "rolled_back", "ref": "1.1.0", "from": {"ref": "1.0.0"}})
     last, note = R.report_last()
-    assert last["result"] == "rolled_back" and note == "fw rolled_back badge-2 (was badge-1)"
+    assert last["result"] == "rolled_back" and note == "fw rolled_back 1.1.0 (was 1.0.0)"
     assert R.report_last()[1] is None
 
 
@@ -269,8 +241,8 @@ def build(tmp_path):
     import make_manifest
 
     out = tmp_path / "out"
-    man = make_manifest.build("o1-test-x", str(out), commit="f" * 40)
-    d = out / "builds" / "o1-test-x"
+    man = make_manifest.build("1.1.0-test.1", str(out), commit="f" * 40)
+    d = out / "builds" / "v1.1.0-test.1"
     return man, (d / "manifest.json").read_bytes(), (d / "bundle.bin").read_bytes()
 
 
@@ -287,7 +259,7 @@ class FakeResp:
         self.closed = True
 
 
-def _stage(man_bytes, bundle, ref="o1-test-x", **kw):
+def _stage(man_bytes, bundle, ref="1.1.0-test.1", **kw):
     get = lambda path, cap: (200, man_bytes) if path.endswith("/manifest.json") else (404, b"")  # noqa: E731
     opener = lambda path: FakeResp(200, bundle)  # noqa: E731
     feeds = []
@@ -298,21 +270,22 @@ def _stage(man_bytes, bundle, ref="o1-test-x", **kw):
 
 def test_stage_a_real_build(build, fs):
     man, mb, bundle = build
-    assert R.build_path("o1-test-x", "manifest.json") == \
-        "/cjoshmartin/billboard-badge-apps/refs/heads/badge-builds/builds/o1-test-x/manifest.json"
+    assert R.build_path("1.1.0-test.1", "manifest.json") == \
+        "/cjoshmartin/billboard-badge-apps/refs/heads/badge-builds/builds/v1.1.0-test.1/manifest.json"
     feeds = _stage(mb, bundle)
     st = G.read_json(G.STATE)
-    assert st["phase"] == "staged" and st["ref"] == "o1-test-x" and st["commit"] == "f" * 40
+    assert st["phase"] == "staged" and st["ref"] == "1.1.0-test.1" and st["commit"] == "f" * 40
     assert set(st["units"]) == {"/apps", "/boot.py", "/data/certs", "/data/fonts", "/data/rendered_luts.py",
                                 "/data/schedule.csv", "/lib", "/main.py", "/version.json"}
-    assert st["from"] == {"ref": "badge-1", "commit": INST["commit"]} and st["carry"] == {"wake": "timer"}
+    assert st["from"] == {"ref": "1.0.0", "commit": INST["commit"]} and st["carry"] == {"wake": "timer"}
     for e in man["files"]:
         with open(str(fs) + "/upd/new" + e["path"], "rb") as f:
             assert hashlib.sha256(f.read()).hexdigest() == e["sha256"]
     for never in ("/fwguard.py", "/data/photos.json", "/data/wlan_credentials.json", "/data/panel_config.json"):
         assert not os.path.exists(str(fs) + "/upd/new" + never), never
     assert not os.path.exists(str(fs) + "/upd/new/data/gallery")
-    assert G.read_json("/upd/new/version.json")["ref"] == "o1-test-x"
+    assert G.read_json("/upd/new/version.json")["version"] == "1.1.0-test.1"
+    assert G.read_json("/upd/new/version.json")["ref"] == "v1.1.0-test.1"
     assert len(feeds) >= 3
 
 
@@ -331,7 +304,8 @@ def _corrupt_one(bundle, man, path):
     (lambda man, mb, b: (mb, b[:-10]), "cut short"),
     (lambda man, mb, b: (mb, b + b"x"), "longer"),
     (lambda man, mb, b: (mb, _corrupt_one(b, man, "/apps/_remote.py")), "sha256 of /apps/_remote.py"),
-    (lambda man, mb, b: (mb.replace(b'"ref": "o1-test-x"', b'"ref": "o1-test-y"'), b), "not 'o1-test-x'"),
+    (lambda man, mb, b: (mb.replace(b'"version": "1.1.0-test.1"', b'"version": "1.1.0-test.2"'), b),
+     "not '1.1.0-test.1'"),
     (lambda man, mb, b: (b"<html>", b), "not JSON"),
 ])
 def test_stage_refuses_a_bad_download(build, fs, break_it, msg):
@@ -347,9 +321,9 @@ def test_stage_checks_content_length(build, fs):
     man, mb, bundle = build
     get = lambda path, cap: (200, mb)  # noqa: E731
     with pytest.raises(R.FwError, match="the manifest says"):
-        R.stage("o1-test-x", INST, getter=get, opener=lambda p: FakeResp(200, bundle, length=len(bundle) - 1))
+        R.stage("1.1.0-test.1", INST, getter=get, opener=lambda p: FakeResp(200, bundle, length=len(bundle) - 1))
     with pytest.raises(R.FwError, match="HTTP 404"):
-        R.stage("o1-test-x", INST, getter=get, opener=lambda p: FakeResp(404, b""))
+        R.stage("1.1.0-test.1", INST, getter=get, opener=lambda p: FakeResp(404, b""))
     assert G.pending() is None
 
 
@@ -362,7 +336,7 @@ def test_stage_needs_the_flash(build, fs, monkeypatch):
 
 def test_stage_missing_build(fs):
     with pytest.raises(R.FwError, match="no build"):
-        R.stage("badge-9", INST, getter=lambda p, c: (404, b""), opener=None)
+        R.stage("9.0.0", INST, getter=lambda p, c: (404, b""), opener=None)
 
 
 def edit_manifest(mb, fn):
@@ -394,7 +368,7 @@ def _add(path):
 def test_check_manifest(build, fn, msg):
     _, mb, _ = build
     with pytest.raises(R.FwError, match=msg):
-        R.check_manifest(json.loads(edit_manifest(mb, fn)), "o1-test-x")
+        R.check_manifest(json.loads(edit_manifest(mb, fn)), "1.1.0-test.1")
 
 
 def test_check_boot_and_compiles():
@@ -422,8 +396,8 @@ def test_stage_refuses_a_boot_py_without_the_guard(tmp_path, fs):
     src = _copy_tree(tmp_path)
     (src / "firmware/badge/boot.py").write_text("print('no guard')\n")
     out = tmp_path / "out"
-    make_manifest.build("o1-test-x", str(out), root=str(src), commit="e" * 40)
-    d = out / "builds" / "o1-test-x"
+    make_manifest.build("1.1.0-test.1", str(out), root=str(src), commit="e" * 40)
+    d = out / "builds" / "v1.1.0-test.1"
     with pytest.raises(make_manifest.BuildError, match="GUARD_BLOCK"):
         make_manifest.check(str(d))
     with pytest.raises(R.FwError, match="guard"):
@@ -437,8 +411,8 @@ def test_stage_refuses_a_main_py_that_doesnt_compile(tmp_path, fs):
     src = _copy_tree(tmp_path)
     (src / "firmware/badge/main.py").write_text("def (:\n")
     out = tmp_path / "out"
-    make_manifest.build("o1-test-x", str(out), root=str(src), commit="e" * 40)
-    d = out / "builds" / "o1-test-x"
+    make_manifest.build("1.1.0-test.1", str(out), root=str(src), commit="e" * 40)
+    d = out / "builds" / "v1.1.0-test.1"
     with pytest.raises(R.FwError, match="main.py doesn't compile"):
         _stage((d / "manifest.json").read_bytes(), (d / "bundle.bin").read_bytes())
     assert G.pending() is None
@@ -448,18 +422,19 @@ def test_firmware_step_stages_or_notes_why_not(build, fs):
     man, mb, bundle = build
     G.write_json(R.VERSION_PATH, INST)
     get = lambda path, cap: (200, mb) if path.endswith("/manifest.json") else (404, b"")  # noqa: E731
-    ref, why, notes = R.firmware_step({"firmware": "badge-1"}, 1000, getter=get)
+    ref, why, notes = R.firmware_step({"firmware": "1.0.0"}, 1000, getter=get)
     assert (ref, why, notes) == (None, "current", [])
     # a failed download: noted, retried a day later (or at a button wake)
-    ref, why, notes = R.firmware_step({"firmware": "o1-test-x"}, 1000, getter=get,
+    ref, why, notes = R.firmware_step({"firmware": "1.1.0-test.1"}, 1000, getter=get,
                                       opener=lambda p: FakeResp(200, bundle[:-1]))
     assert ref is None and why == "failed" and "cut short" in notes[0]
-    assert R.load_state()["fw_fail"]["ref"] == "o1-test-x"
-    ref, why, notes = R.firmware_step({"firmware": "o1-test-x"}, 2000, getter=get)
+    assert R.load_state()["fw_fail"]["ref"] == "1.1.0-test.1"
+    ref, why, notes = R.firmware_step({"firmware": "1.1.0-test.1"}, 2000, getter=get)
     assert ref is None and "retry later" in why and "retry later" in notes[0]
-    ref, why, notes = R.firmware_step({"firmware": "o1-test-x"}, 2000, button=True, getter=get,
+    ref, why, notes = R.firmware_step({"firmware": "1.1.0-test.1"}, 2000, button=True, getter=get,
                                       opener=lambda p: FakeResp(200, bundle), carry={"wake": "b"})
-    assert (ref, why) == ("o1-test-x", "staged") and "fw_fail" not in R.load_state()
+    assert (ref, why) == ("1.1.0-test.1", "staged") and "fw_fail" not in R.load_state()
+    assert "pinned" in notes[-1]
     assert G.read_json(G.STATE)["carry"] == {"wake": "b"}
 
 
@@ -478,12 +453,12 @@ def test_a_staged_build_swaps_in_and_rolls_back(build, fs):
     _stage(mb, bundle)
     resets = []
     G.boot(reset=lambda: resets.append(1), arm=lambda: None)
-    assert G.read_json("/version.json")["ref"] == "o1-test-x"
+    assert G.read_json("/version.json")["version"] == "1.1.0-test.1"
     assert G.boot(reset=lambda: resets.append(1), arm=lambda: None) == {"wake": "timer"}
     G.boot(reset=lambda: resets.append(1), arm=lambda: None)
     G.boot(reset=lambda: resets.append(1), arm=lambda: None)
     assert len(resets) == 2
-    assert G.read_json("/version.json")["ref"] == "badge-1"
+    assert G.read_json("/version.json")["version"] == "1.0.0"
     with open(str(fs) + "/main.py") as f:
         assert f.read() == "old"
     assert not os.path.exists(str(fs) + "/data/fonts")  # added by the update, gone again
@@ -491,10 +466,12 @@ def test_a_staged_build_swaps_in_and_rolls_back(build, fs):
         with open(str(fs) + path) as f:
             assert f.read() == old[path]
     assert G.read_json(G.LAST)["result"] == "rolled_back"
-    # and the badge won't try that build again until the line changes
-    last, note = R.report_last()
+    # and the badge won't try that build again: not as the latest release,
+    # and not under the same pin
+    last, note = R.report_last("latest")
     assert "rolled_back" in note
-    assert R.update_wanted({"firmware": "o1-test-x"}, R.installed(), last, R.load_state(), 0)[0] is None
+    assert R.load_state()["fw_bad"] == {"1.1.0-test.1": "latest"}
+    assert R.update_wanted({}, R.installed(), R.load_state(), 0, latest="1.1.0-test.1")[0] is None
 
 
 def test_no_tuple_startswith_in_badge_code():

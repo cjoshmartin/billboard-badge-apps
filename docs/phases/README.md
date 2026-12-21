@@ -26,6 +26,7 @@ flowchart LR
 | 2 | B1 and A1 merged | **I1** | Yes |
 | 3 | I1 merged | **T0 → T1**, and **E1** (two agents) | T0, T1: yes. E1: the badge in hand for fit checks |
 | later | F1 and S1 | **O1** remote settings and updates from GitHub ([brief](O1-ota-updates.md)) | Yes |
+| later | O1 | **R1** automatic semver releases, the badge follows the latest (D-30; [handoff](../handoffs/R1.md)) | Yes |
 
 E1's brief is written when wave 3 starts, after Josh says what he wants from the case.
 
@@ -38,7 +39,7 @@ E1's brief is written when wave 3 starts, after Josh says what he wants from the
 | I1 | Unplug the badge and leave it on battery for a day; glance at a few photos; press A, B and BOOT once each | ~5 min + waiting |
 | T0 | Take one phone photo of the tone test grid on the panel, in daylight, straight on, and drop it in the folder the agent names | ~5 min |
 | T1 | Compare a few photos in stock colour against tones and say which to keep | ~5 min |
-| O1 | Tag the first release `badge-1` and point `remote/badge.json` at it ([`remote/RELEASING.md`](../../remote/RELEASING.md)) | ~5 min |
+| O1, R1 | Merge the R1 PR with its title as it is (`feat: …`): that merge makes release `1.0.0`, and the badge installs it by itself. After that, give every PR a conventional title ([`CONTRIBUTING.md`](../../CONTRIBUTING.md)) | ~1 min |
 
 ## Pre-approved (Josh, 2026-12-20)
 
