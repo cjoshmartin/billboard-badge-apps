@@ -427,13 +427,13 @@ def test_menu_idle_redraws_and_sleeps_without_a_window():
     assert core.press_color("menu_idle") is None  # no LEDs
 
 
-def _import_photos(monkeypatch, badge, tmp_path):
+def _import_photos(monkeypatch, badge, tmp_path, reset_cause=1, wake_reason=0):
     """photos.py with every badge module faked (mem32 reads 0)."""
     install_fakes(monkeypatch, badge)
     machine = sys.modules["machine"]
     machine.DEEPSLEEP_RESET, machine.EXT1_WAKE, machine.PWRON_RESET = 4, 3, 1
-    machine.reset_cause = lambda: machine.PWRON_RESET
-    machine.wake_reason = lambda: 0
+    machine.reset_cause = lambda: reset_cause
+    machine.wake_reason = lambda: wake_reason
     machine.mem32 = {}
 
     class Mem(dict):
@@ -542,3 +542,24 @@ def test_a_menu_minus_wake_starts_the_menus_idle_time(photos_env, monkeypatch):
     monkeypatch.setattr(app, "_confirm", lambda row: None)
     app._open_switcher()
     assert calls == [badge.now]
+
+
+def test_a_timer_wake_asks_for_the_next_photo(monkeypatch, tmp_path):
+    """What the badge read at its 10:51 timer wake (reset_cause 4 =
+    DEEPSLEEP_RESET, wake_reason 4 = TIMER, checked over the REPL before
+    main.py's imports) makes Photos' first launch fetch dir=next and sleep
+    with no awake window. The dir=current requests all morning were resets
+    started by agents, not timer wakes."""
+    badge = Badge(tmp_path)
+    photos = _import_photos(monkeypatch, badge, tmp_path, reset_cause=4, wake_reason=4)
+    try:
+        assert photos.BOOT_WAKE == "timer"
+        app = photos.PhotosApp()
+        started = []
+        monkeypatch.setattr(app, "_start", lambda wake, action: started.append((wake, action)))
+        monkeypatch.setattr(photos, "remote_settings", lambda local: dict(local))
+        app.launched = True
+        app._on_launch()
+        assert started == [("timer", "next")] and app.window_until is None
+    finally:
+        sys.modules.pop("photos_app", None)
