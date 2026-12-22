@@ -4,14 +4,15 @@ photos the frame may pick from; and `calibrate`, which fits the weights to Josh'
 A model is a logistic one: score = 100 * sigmoid(b + sum(w * (x - mu) / sd)). Two are kept:
 
 * `epaper`: the e-paper features only (quality.py), the "does it look good on the panel" score;
-* `combined`: those plus favourite, stars, albums, named people, and the badge's quick skips, returns and
-  reports. This is the one selection uses.
+* `combined`: those plus favourite, stars, albums, named people, the badge's quick skips, returns and
+  reports, and (Q2) what the vision model says is in the photo (content.py). This is the one selection uses.
 
 Until `calibrate` has enough ratings, the defaults below are used: hand-set weights, and mu/sd anchors read off
 the first scoring of the cleared photos (so a default score means the same thing whatever photos are cleared).
 """
 import json, math, random, time
 
+from . import content
 from .env import core
 
 # name: (weight, mu, sd). The e-paper anchors are about the median and spread of the 1001 cleared photos on
@@ -40,7 +41,12 @@ DEFAULT_SIGNALS = {
 }
 EPAPER = tuple(DEFAULT_EPAPER)
 SIGNALS = tuple(DEFAULT_SIGNALS)
-ALL = EPAPER + SIGNALS
+CHECK = ("pets",)                       # Q2: the check's own answers in photos.db (content.check_pets)
+# Q2: the vision model's answers (content.py). The subject one-hots are measured but not weighed: on Josh's
+# ratings they added nothing in cross-validation (is_person and is_object a little, the rest none).
+CONTENT = tuple(k for k in content.FEATURES if k not in content.SUBJECT_FEATURES)
+ALL = EPAPER + SIGNALS + CHECK + CONTENT   # CHECK and CONTENT have no default weights; only a fit gives them any
+L2 = 10.0                               # the fit's regularisation (see fit_logistic): picked by cross-validation
 FIT_MIN = 30                            # ratings needed before calibrate fits weights,
 FIT_MIN_EACH = 8                        # with at least this many good and this many bad
 MIN_KEEP = 50                           # selection falls back to every cleared photo below this many passing
@@ -89,9 +95,18 @@ def signal_values(sig, fb):
             "reported": int(bool(fb.get("reported")))}
 
 
-def rows(feats, signals, feedback):
+def content_values(answer):
+    """The content features from the vision model's raw answer, all None when there's none yet."""
+    return content.features(content.parse(answer)) if answer is not None else dict.fromkeys(CONTENT)
+
+
+def rows(feats, signals, feedback, answers=None, pets=None):
     """{id: {feature: value}} for every photo with e-paper features."""
-    return {aid: {**f, **signal_values(signals.get(aid), feedback.get(aid))} for aid, f in feats.items()}
+    answers, pets = answers or {}, pets or {}
+    return {aid: {**f, **signal_values(signals.get(aid), feedback.get(aid)),
+                  "pets": None if pets.get(aid) is None else min(3, pets[aid]),
+                  **content_values(answers.get(aid))}
+            for aid, f in feats.items()}
 
 
 def sigmoid(z):
@@ -102,8 +117,11 @@ CLIP = 3.0
 
 
 def z(v, mu, sd):
-    """A standardised feature, clipped to +-CLIP."""
-    return max(-CLIP, min(CLIP, ((v or 0) - mu) / (sd or 1)))
+    """A standardised feature, clipped to +-CLIP. A missing one (None: the vision model hasn't been asked about
+    the photo yet, or couldn't say) counts as typical: 0."""
+    if v is None:
+        return 0.0
+    return max(-CLIP, min(CLIP, (v - mu) / (sd or 1)))
 
 
 def logit(part, x):
@@ -123,14 +141,18 @@ class Book:
     """Everything needed to score the cleared photos now: read from quality.db and photos.db on each call
     (about 1000 rows, a few ms)."""
 
-    def __init__(self, qstore, photos_db, version):
-        self.q, self.pdb, self.version = qstore, photos_db, version
+    def __init__(self, qstore, photos_db, version, content_version=None, cfg=None):
+        self.q, self.pdb, self.version, self.content_version = qstore, photos_db, version, content_version
+        self.cfg = cfg
 
     def blocked_by_badge(self):
         return [r[0] for r in self.pdb.execute("SELECT id FROM blocked WHERE reason='badge'")]
 
     def table(self):
-        return rows(self.q.features(self.version), self.q.signals(), self.q.feedback(self.blocked_by_badge()))
+        answers = self.q.content(self.content_version) if self.content_version else {}
+        pets = content.check_pets(self.pdb, self.cfg) if self.cfg else {}
+        return rows(self.q.features(self.version), self.q.signals(), self.q.feedback(self.blocked_by_badge()), answers,
+                    pets)
 
     def scores(self, model=None):
         return scores(model or load_model(), self.table())
@@ -185,21 +207,57 @@ def auc(values, labels):
     return (rpos - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg))
 
 
-def fit_logistic(X, y, l2=1.0, iters=3000, lr=0.5):
-    """L2-regularised logistic regression by gradient descent on already standardised X. Returns (b, w)."""
+def fit_logistic(X, y, l2=None, iters=50, tol=1e-8):
+    """L2-regularised logistic regression on already standardised X, by Newton's method (a few dozen features and
+    about a thousand ratings: a handful of steps, in pure Python). Minimises the log loss plus l2/2 * |w|^2 (the
+    intercept isn't penalised). Returns (b, w)."""
+    l2 = L2 if l2 is None else l2
     n, d = len(X), len(X[0]) if X else 0
-    b, w = 0.0, [0.0] * d
+    rows_ = [[1.0] + list(xi) for xi in X]
+    beta = [0.0] * (d + 1)
     for _ in range(iters):
-        gb, gw = 0.0, [0.0] * d
-        for xi, yi in zip(X, y):
-            err = sigmoid(b + sum(a * c for a, c in zip(w, xi))) - yi
-            gb += err
-            for j in range(d):
-                gw[j] += err * xi[j]
-        b -= lr * gb / n
-        for j in range(d):
-            w[j] -= lr * (gw[j] / n + l2 * w[j] / n)
-    return b, w
+        g = [0.0] + [l2 * v for v in beta[1:]]
+        H = [[0.0] * (d + 1) for _ in range(d + 1)]
+        for j in range(1, d + 1):
+            H[j][j] = l2
+        for r, yi in zip(rows_, y):
+            p = sigmoid(sum(a * c for a, c in zip(beta, r)))
+            e, s = p - yi, max(p * (1 - p), 1e-9)
+            for j, rj in enumerate(r):
+                if rj:
+                    g[j] += e * rj
+                    sr = s * rj
+                    Hj = H[j]
+                    for k in range(j, d + 1):
+                        Hj[k] += sr * r[k]
+        for j in range(d + 1):
+            for k in range(j):
+                H[j][k] = H[k][j]
+        step = solve(H, g)
+        beta = [b_ - s_ for b_, s_ in zip(beta, step)]
+        if max((abs(s_) for s_ in step), default=0) < tol:
+            break
+    return beta[0], beta[1:]
+
+
+def solve(A, b):
+    """A x = b by Gaussian elimination with partial pivoting (A is small and positive definite here)."""
+    n = len(b)
+    M = [list(row) + [v] for row, v in zip(A, b)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(M[r][c]))
+        M[c], M[p] = M[p], M[c]
+        piv = M[c][c] or 1e-12
+        for r in range(c + 1, n):
+            f = M[r][c] / piv
+            if f:
+                Mr, Mc = M[r], M[c]
+                for k in range(c, n + 1):
+                    Mr[k] -= f * Mc[k]
+    x = [0.0] * n
+    for c in range(n - 1, -1, -1):
+        x[c] = (M[c][n] - sum(M[c][k] * x[k] for k in range(c + 1, n))) / (M[c][c] or 1e-12)
+    return x
 
 
 def fit_part(names, table, labels, pool_stats):
@@ -216,7 +274,7 @@ def fit_part(names, table, labels, pool_stats):
 def pool_stats(table, names):
     out = {}
     for k in names:
-        v = [x.get(k) or 0 for x in table.values()]
+        v = [x[k] for x in table.values() if x.get(k) is not None]
         mu = sum(v) / len(v) if v else 0.0
         sd = math.sqrt(sum((a - mu) ** 2 for a in v) / len(v)) if v else 0.0
         out[k] = (round(mu, 5), round(sd, 5))
@@ -270,6 +328,8 @@ def calibrate(table, labels, model=None, fit=True):
     out.append("How each signal agrees with the ratings (AUC: 1 = always ranks good above bad, 0.5 = chance,")
     out.append("below 0.5 = higher means worse):")
     for k in ALL:
+        if all(table[i].get(k) is None for i in ids):
+            continue                    # not asked yet (Q2)
         a = auc([table[i].get(k) or 0 for i in ids], ys)
         has = sum(1 for i in ids if table[i].get(k))
         out.append(f"  {k:<12} {'  -  ' if a is None else f'{a:5.2f}'}   (non-zero for {has} of {len(ids)} rated)")
@@ -282,7 +342,10 @@ def calibrate(table, labels, model=None, fit=True):
         out.append(f"{which:<15} AUC {'-' if a is None else f'{a:.2f}'}, agreement at 50: "
                    f"{'-' if acc is None else f'{100 * acc:.0f}%'}")
     if fitted:
-        for which, names in (("e-paper", EPAPER), ("combined", ALL)):
+        described = sum(1 for i in ids if table[i].get("frame") is not None)
+        out.append(f"Vision model answers (Q2) for {described} of {len(ids)} rated photos")
+        for which, names in (("e-paper", EPAPER), ("Q1 (e-paper, Immich, badge)", EPAPER + SIGNALS),
+                             ("content (vision model, pets)", CHECK + CONTENT), ("combined", ALL)):
             cv = cross_val_auc(names, table, labels, stats)
             out.append(f"{which} fit, 5-fold cross-validated AUC: {'-' if cv is None else f'{cv:.2f}'}")
     out.append("")

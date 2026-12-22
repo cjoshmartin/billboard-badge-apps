@@ -7,7 +7,7 @@ here, and the words Immich has read in it look harmless.
 import json, re, threading
 from collections import OrderedDict
 
-from . import frame, quality, scoring
+from . import content, frame, quality, scoring
 from .env import core, who_is_in
 from .qstore import QualityStore
 
@@ -42,7 +42,8 @@ class Photos:
 
     def book(self):
         """The scores of the cleared photos (Q1), as of now."""
-        return scoring.Book(self.qs, self.st.db, quality.version(self.cfg))
+        return scoring.Book(self.qs, self.st.db, quality.version(self.cfg), content.version(self.cfg),
+                            self.cfg)
 
     def immich(self):
         if not self.cfg.get("immich_url"):
@@ -250,9 +251,10 @@ class Photos:
     def quality_status(self):
         """Counts only (it's on /health): photos scored, rated, and what selection does now."""
         book = self.book()
-        c = self.qs.counts(book.version)
+        c = self.qs.counts(book.version, book.content_version)
         sel = scoring.selection(self.cfg)
-        out = {"scored": c["scored"], "rated": c["rated"], "model": scoring.load_model()["kind"],
+        out = {"scored": c["scored"], "described": c["described"], "rated": c["rated"],
+               "model": scoring.load_model()["kind"],
                "selection": "off" if sel is None else f"{sel[0]} {sel[1]:g}"}
         if sel:
             pool = [r[0] for r in st_ids(self.st, self.version)]

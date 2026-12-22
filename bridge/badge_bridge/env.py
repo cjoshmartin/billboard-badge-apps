@@ -7,6 +7,8 @@ Everything here happens once, at import, before anything else touches `core`:
 * `api_key()` reads the macOS Keychain instead of Linux's `secret-tool`.
 * "badge" is added to `core.LABELS`, so a report tags the photo `Screensaver/Badge`.
 * The pool target defaults to 1000 instead of 5000.
+* `offline_photos` defaults to 0: the screensaver's offline copies (photo-screensaver 2026-12) aren't used here,
+  and no photos are kept on this Mac.
 """
 import ast, os, secrets, subprocess, sys, json
 from pathlib import Path
@@ -14,6 +16,7 @@ from pathlib import Path
 HOME = Path.home()
 CONFIG = Path(os.environ.setdefault("PHOTO_SAVER_CONFIG", str(HOME / ".config/badge-photo-bridge/config.json")))
 STATE = Path(os.environ.setdefault("PHOTO_SAVER_STATE", str(HOME / ".local/state/badge-photo-bridge")))
+os.environ.setdefault("PHOTO_SAVER_CACHE", str(HOME / ".cache/badge-photo-bridge"))     # unused: offline_photos is 0
 VENDOR = Path(__file__).resolve().parent.parent / "vendor/photo-screensaver/lib"
 KEYCHAIN_SERVICE = "immich-screensaver"
 
@@ -37,6 +40,9 @@ BRIDGE_DEFAULTS = {
     "min_score": None,            # Q1 selection, off by default: dir=next only picks photos scoring at least this,
     "keep_top_pct": None,         # or only the best this % (min_score wins if both are set)
     "min_keep": 50,               # with fewer photos passing, selection is ignored so the frame never runs dry
+    "content_score": True,        # Q2: ask the vision model what is in each cleared photo, for the score
+    "content_every_minutes": 5,   # Q2: minutes between content runs (each up to 60 minutes, yielding to the check)
+    "content_model": None,        # Q2: the Ollama model to ask; None: the check's vision_model
 }
 FIRST_CONFIG = {
     "immich_url": "",
@@ -48,6 +54,7 @@ FIRST_CONFIG = {
 }
 
 core.DEFAULTS["pool_target"] = 1000
+core.DEFAULTS["offline_photos"] = 0     # the screensaver keeps photos for when Immich is down; the bridge keeps none
 core.LABELS.setdefault("badge", "Badge")
 
 

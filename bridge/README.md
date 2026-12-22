@@ -10,7 +10,7 @@ Runs on the Mac mini. It picks vetted photos from Immich with [photo-screensaver
 * Every 10 minutes after the last run finished, `screen.run()` checks more photos (Immich rules, text check, `qwen3.5:4b` in the local Ollama), as the PC's systemd timer does.
 * Before serving a photo, the bridge asks Immich about it again, exactly as `saver.py`'s `check()` does: thumbhash unchanged, `why_not()` (hidden people, `Screensaver/` tags, unmatched faces), not blocked here, and no private words in Immich's OCR. A person hidden in Immich, or a photo reported on the PC, is never served.
 * No photos are written to disk. Rendered frames are kept in memory for the last 8.
-* **Quality score (Q1):** a background job measures how well each cleared photo suits the e-paper, on the frame the badge would really get, and adds what Immich and the badge say about it. Josh rates photos on his phone to calibrate it. The frame can then pick only the good ones; that's **off** until he chooses a cut-off. See [Quality score](#quality-score-q1).
+* **Quality score (Q1, Q2):** a background job measures how well each cleared photo suits the e-paper, on the frame the badge would really get, and adds what Immich and the badge say about it and (Q2) what the local vision model sees in it: pets, people posing, a frame-worthy moment or a throwaway shot. Josh rates photos on his phone to calibrate it. The frame can then pick only the good ones, from the cut-off he chooses. See [Quality score](#quality-score-q1-q2).
 
 ## Set it up
 
@@ -58,6 +58,11 @@ In `config.json`, next to photo-screensaver's own settings (`vision_model`, `hol
 | `min_score` | `null` (off) | Q1 selection: `dir=next` only picks photos whose combined score is at least this (0 to 100) |
 | `keep_top_pct` | `null` (off) | Q1 selection, the other way: only the best this % of the scored photos. `min_score` wins if both are set |
 | `min_keep` | `50` | With selection on, if fewer photos than this pass, selection is ignored so the frame never runs dry |
+| `content_score` | `true` | Q2: ask the vision model what is in each cleared photo, for the score |
+| `content_every_minutes` | `5` | Q2: the pause between content runs (each up to an hour, always giving way to the check) |
+| `content_model` | `null` | Q2: the Ollama model to ask; `null` uses the check's `vision_model` |
+
+From photo-screensaver's own settings, two matter here too: **`favor_pets`** (default 3) makes photos the check counted pets in come up that many times as often in the pool's weighted order, like `favor_people` for faces; it changes how often a photo is picked, not whether it passes selection. **`offline_photos`** is 0 here: the screensaver's copies for when Immich is down aren't used, and the bridge keeps no photos on disk.
 
 Changes are picked up on the next request, without a restart.
 
@@ -70,7 +75,7 @@ Everything except `/health` and the rating page needs `Authorization: Bearer <to
 | `GET /frame?dir=next\|prev\|current&panel=b1\|84` | The frame: `application/octet-stream`, exactly 161 280 bytes. Headers `X-Photo-Id: <asset id>`, `X-Mixed: 1\|0`, `X-Utc-Offset: <seconds east of UTC>` (this Mac's time zone, so the badge can log local times; optional for the badge) and `X-Status-Corner: tl\|tr\|bl\|br` (where the badge should draw its battery and next-refresh label; optional, the badge uses `tr` without it) |
 | `POST /report?id=<asset>&panel=b1\|84` | Tags the photo `Screensaver/Badge` in Immich and blocks it here, then answers like `dir=next` (with the same headers). If Immich can't be reached, the tag is queued and sent later, and the photo is blocked here anyway. Header `X-Reported: tagged\|queued` |
 | `GET /preview.png?id=<asset>&panel=b1\|84[&red=0.5]` | The dithered frame as a PNG, for checking on the Mac. Without `id`, the badge's current photo. `404` if the photo isn't cleared or may not be shown now |
-| `GET /health` | No token needed. `ok`, `problem`, the cleared count, queued labels and the last check run, and under `quality` the photos scored and rated, the weights in use (`default` or `fitted`), the selection and the last scoring run. No photo data |
+| `GET /health` | No token needed. `ok`, `problem`, the cleared count, queued labels and the last check run, and under `quality` the photos scored and rated, the weights in use (`default` or `fitted`), the selection and the last scoring run, and (Q2) how many photos the vision model has described and its last content run. No photo data |
 | `GET /scores[?list=1]` | Q1. The token or the rating cookie. How the scores spread (counts per band of 10, e-paper and combined), the selection and how many pass it. `list=1` adds every photo's id, scores and features |
 | `GET /rate` and `/rate/…` | Q1's rating page, below. The rating key, not the token |
 
@@ -115,13 +120,14 @@ From `~/.local/share/badge-photo-bridge` (or `bridge/` with its own virtualenv):
 | `.venv/bin/python -m badge_bridge render in.jpg out.png --panel b1 [--style guide\|bridge] [--red 0.5]` | Dithers a local image, to try settings. No Immich needed |
 | `.venv/bin/python -m badge_bridge rating-key` | Prints the rating page's key |
 | `.venv/bin/python -m badge_bridge score [N]` | Measures up to N more photos for the quality score now (the service does this by itself; needs the Keychain, so run it from a GUI session) |
+| `.venv/bin/python -m badge_bridge content [N] [--minutes M]` | Asks the vision model about up to N more photos now (Q2; the service does this by itself; needs the Keychain) |
 | `.venv/bin/python -m badge_bridge calibrate [--no-save]` | How each signal and the scores agree with Josh's ratings, and the cut-off table. With enough ratings it fits the weights and saves them (`--no-save`: report only). No Immich needed |
 
 Logs: `~/Library/Logs/badge-photo-bridge.log`.
 
-## Quality score (Q1)
+## Quality score (Q1, Q2)
 
-Many cleared photos are safe but dull on a three-colour panel. The score finds the ones that aren't.
+Many cleared photos are safe but dull on a three-colour panel, or simply not ones anyone would frame. The score finds the ones that are worth showing: Q1 measured how each photo looks on the panel, and Q2 adds what is in it, from the vision model the check already uses.
 
 ### What's measured
 
@@ -141,9 +147,18 @@ Many cleared photos are safe but dull on a three-colour panel. The score finds t
 
 From Immich, read only, every 3 days: favourite, star rating (`-1`, rejected, counts against), album membership (needs `album.read` on the API key; without it albums are left out), and how many named people are in it. From the badge: **BOOT reports**, **quick skips** (a `next` by User B within 10 minutes of the photo going up; from a badge that sends no `why`, any `next` that soon) and **returns** (User A going back to a photo).
 
+### What's in the photo (Q2)
+
+Josh's ratings turned out to be about content (who or what is in the photo) far more than about how it dithers, so the score also uses what the local vision model (`vision_model`, `qwen3.5:4b` in Ollama) sees:
+
+* **From the check, not asked again.** photo-screensaver's check asks every photo whether it's a screenshot (those aren't cleared) and how many pets are in it, and keeps the answers in `photos.db`. The score reads the pet count from there (`pets`, up to 3).
+* **One more question per photo** (`badge_bridge/content.py`), with Ollama's `format` JSON schema: a one-line caption, the main subject, how many people, posed or not, faces clear, blurry, well exposed or not, an accidental or throwaway shot, and 1 to 10 for "how much would a family want this on a picture frame". Features: `people_n`, `posed`, `faces_clear`, `blurry`, `bad_exposure`, `accidental`, `frame`. The subject (`is_person`, `is_landscape`, ...) is kept but not weighed, and the caption isn't a feature (neither helped in cross-validation; the caption comes first so the model says what it sees before judging). A missing or nonsensical field is left out (`None`), and the score treats it as typical. The photo goes at 768 px on its long side; about 6 to 8 s a photo on the Mac mini's M4 when nothing else is using Ollama.
+
+The answers are kept per photo in `quality.db` (`content` table), keyed by the model and the prompt (`content.version()`): change either and every photo is asked again. Captions and answers stay there, on the Mac. The service runs `python -m badge_bridge content` at `nice 15` (`content_every_minutes` after each run, an hour at most each), and it **gives way to the check**: no question starts while the check holds its lock or is due to start within 90 s, so the two never use the model at once. A model error (Ollama down, or its MLX runner failing) stops the run without keeping anything; an answer that isn't JSON is kept as unreadable, so it isn't asked again and again.
+
 ### The score
 
-Two logistic scores, 0 to 100, in `badge_bridge/scoring.py`: **e-paper** (the features only) and **combined** (those plus Immich's signals and the badge's feedback; selection uses this one). Each term is a weight times the feature standardised against an anchor, clipped to ±3. Until Josh has rated enough photos the weights are hand-set (`DEFAULT_EPAPER`, `DEFAULT_SIGNALS`), with anchors at the median and spread of the cleared photos, so 50 is a typical photo. `calibrate` fits them to his ratings (L2-regularised logistic regression, once there are 30 ratings with 8 of each kind) and saves them to `quality_model.json`; delete that file to go back to the defaults.
+Two logistic scores, 0 to 100, in `badge_bridge/scoring.py`: **e-paper** (the features only) and **combined** (those plus Immich's signals, the badge's feedback and, from Q2, the pet count and the vision model's answers; selection uses this one). Each term is a weight times the feature standardised against an anchor, clipped to ±3. Until Josh has rated enough photos the weights are hand-set (`DEFAULT_EPAPER`, `DEFAULT_SIGNALS`), with anchors at the median and spread of the cleared photos, so 50 is a typical photo. `calibrate` fits them to his ratings (L2-regularised logistic regression, `L2 = 10`, by Newton's method, once there are 30 ratings with 8 of each kind) and saves them to `quality_model.json`; delete that file to go back to the defaults. The Q2 features have no default weights: only a fit gives them any, so until `calibrate` runs they change nothing.
 
 Scores are worked out when needed from what's stored, so new weights apply at once. The measurements are kept per photo in `~/.local/state/badge-photo-bridge/quality.db` (with the signals, ratings and badge events), keyed by a version that changes with the features, `frame.py` and the render settings; a change means every photo is measured again (about 3 minutes for 1000). The service runs `python -m badge_bridge score` at `nice 15` two minutes after it starts and then `score_every_minutes` after each run finishes, like the background check, so `/frame` never waits on it.
 
@@ -163,7 +178,7 @@ Off by default. Set `min_score` (or `keep_top_pct`) in `config.json` once a cut-
 cd ~/.local/share/badge-photo-bridge && .venv/bin/python -m badge_bridge calibrate
 ```
 
-It prints how each signal agrees with the ratings (AUC: 1 = always ranks good above bad, 0.5 = chance, below 0.5 = higher is worse), the e-paper and combined scores' AUC and agreement at 50, the cross-validated AUC of the fit, and a table: for each `min_score`, how many photos it keeps and how many of the rated good ones it keeps and bad ones it drops. Pick a cut-off from the table and put it in `config.json`.
+It prints how each signal agrees with the ratings (AUC: 1 = always ranks good above bad, 0.5 = chance, below 0.5 = higher is worse), the e-paper and combined scores' AUC and agreement at 50, how many rated photos have the vision model's answers, the 5-fold cross-validated AUC of the e-paper, Q1 (e-paper, Immich, badge), content (vision model, pets) and combined fits, and a table: for each `min_score`, how many photos it keeps and how many of the rated good ones it keeps and bad ones it drops. Pick a cut-off from the table and put it in `config.json`.
 
 ## Tests
 

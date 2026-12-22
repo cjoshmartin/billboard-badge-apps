@@ -6,6 +6,8 @@
   python -m badge_bridge token           print the token the badge needs
   python -m badge_bridge rating-key      print the rating page's key (open /rate?key=<it> once on the phone)
   python -m badge_bridge score [N]       measure up to N cleared photos for the quality score now (Q1)
+  python -m badge_bridge content [N] [--minutes M]
+                                         ask the vision model what is in up to N cleared photos (Q2)
   python -m badge_bridge calibrate [--no-save]
                                          how the scores agree with the ratings, cut-offs, and (with enough
                                          ratings) fit the weights to them
@@ -28,6 +30,9 @@ def main(argv=None):
     sub.add_parser("rating-key")
     sc = sub.add_parser("score")
     sc.add_argument("limit", nargs="?", type=int)
+    co = sub.add_parser("content")
+    co.add_argument("limit", nargs="?", type=int)
+    co.add_argument("--minutes", type=float, default=60, help="stop after this long (default 60)")
     cal = sub.add_parser("calibrate")
     cal.add_argument("--no-save", action="store_true", help="report only; don't write a fitted model")
     r = sub.add_parser("render")
@@ -63,6 +68,14 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
         try:
             return scorer.run(cfg, a.limit, log=lambda m: print(m, flush=True))
+        except (env.core.ImmichError, OSError) as e:
+            print(f"Stopped: {e}", flush=True)
+            return 1
+    if cmd == "content":
+        from . import content
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+        try:
+            return content.run(cfg, a.limit, a.minutes, log=lambda m: print(m, flush=True))
         except (env.core.ImmichError, OSError) as e:
             print(f"Stopped: {e}", flush=True)
             return 1

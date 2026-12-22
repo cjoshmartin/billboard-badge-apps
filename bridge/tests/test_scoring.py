@@ -39,7 +39,7 @@ def test_default_scores_move_the_right_way():
 
 def test_one_odd_feature_cant_decide_alone():
     m = scoring.default_model()
-    assert scoring.z(10, 0, 1) == scoring.CLIP and scoring.z(None, 1, 1) == -1
+    assert scoring.z(10, 0, 1) == scoring.CLIP and scoring.z(None, 1, 1) == 0     # missing: typical
     assert scoring.score(m["epaper"], epaper(structure=0.5)) == scoring.score(m["epaper"], epaper(structure=0.96))
 
 

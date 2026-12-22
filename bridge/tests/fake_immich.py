@@ -30,7 +30,7 @@ class FakeImmich:
         self.calls = []
         self.fail = False               # answer 503 to everything, as if Immich were down
         self.vision_answer = {"nudity": "no", "smoking": "no", "middle_finger": "no", "payment_card": "no",
-                              "private_document": "no", "people": 1}
+                              "private_document": "no", "people": 1, "screenshot": "no", "pets": 0}
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.httpd.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"

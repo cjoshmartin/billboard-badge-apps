@@ -1,4 +1,5 @@
-"""The bridge's HTTP API, and the timers that run photo-screensaver's background check and Q1's scoring.
+"""The bridge's HTTP API, and the timers that run photo-screensaver's background check, Q1's scoring and Q2's
+content questions.
 
   GET  /health                                   no token; counts only, no photo data
   GET  /frame?dir=next|prev|current&panel=b1|84  161 280 bytes: black plane, red plane (see frame.py)
@@ -106,12 +107,17 @@ def Scorer(app, first_delay=120):
     return Job(app, "score", "score_every_minutes", first_delay)
 
 
+def Describer(app, first_delay=300):
+    """Q2: ask the vision model what is in newly cleared photos (content.py), after the check and yielding to it."""
+    return Job(app, "content", "content_every_minutes", first_delay)
+
+
 class App:
     def __init__(self, cfg=None, immich_factory=None, keychain=None):
         self.cfg = cfg or env.config()
         self.photos = Photos(self.cfg, immich_factory)
         self.keychain = keychain or env.keychain_key
-        self.checker = self.scorer = None
+        self.checker = self.scorer = self.describer = None
         self.rater = rate.Rater(self)
         self._fixed_cfg = cfg is not None                   # tests pass their own config
 
@@ -148,6 +154,8 @@ class App:
             h["quality"] = {"problem": str(e)}
         h["quality"]["scoring"] = bool(self.scorer and self.scorer.running)
         h["quality"]["last_score"] = self.scorer.summary() if self.scorer else None
+        h["quality"]["describing"] = bool(self.describer and self.describer.running)
+        h["quality"]["last_content"] = self.describer.summary() if self.describer else None
         h["ok"] = h["problem"] is None and h.get("cleared", 0) > 0
         if h["problem"] is None and not h["ok"]:
             h["problem"] = "no photos cleared yet"
@@ -356,4 +364,6 @@ def serve(app=None, host=None, port=None, checker=True):
         app.checker.start()
         app.scorer = Scorer(app)
         app.scorer.start()
+        app.describer = Describer(app)
+        app.describer.start()
     return app, httpd
