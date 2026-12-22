@@ -270,3 +270,19 @@ def test_render_defaults_to_guide_and_checks_style():
     assert frame.render(jpeg_of(img)).kinds == frame.render(jpeg_of(img), style="guide").kinds
     with pytest.raises(ValueError):
         frame.render(jpeg_of(img), style="nope")
+
+
+def test_crop_survives_float_rounding():
+    """Q1's scorer found photos the frame couldn't render: for some sizes (201x1440, 1440x2061, ...) the crop
+    window came out a hair wider than the photo, and Pillow refused the negative offset."""
+    bad = []
+    for long_side in (1440, 2160):
+        for short in range(200, 3000, 7):
+            for size in ((long_side, short), (short, long_side)):
+                s = max(frame.W / size[0], frame.H / size[1])
+                if size[0] - frame.W / s < 0 or size[1] - frame.H / s < 0:
+                    bad.append(size)
+    assert bad                                       # the sizes that used to fail exist
+    for size in bad[:40]:
+        out, framed = frame.crop_to_fill(Image.new("RGB", size, (90, 90, 90)), [(0, 0, 10, 10)])
+        assert out.size == (frame.W, frame.H)

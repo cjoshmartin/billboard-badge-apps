@@ -7,8 +7,9 @@ here, and the words Immich has read in it look harmless.
 import json, re, threading
 from collections import OrderedDict
 
-from . import frame
+from . import content, frame, quality, scoring
 from .env import core, who_is_in
+from .qstore import QualityStore
 
 ImmichError = core.ImmichError
 
@@ -23,6 +24,7 @@ class Photos:
         self.lock = threading.RLock()
         self._immich_factory = immich_factory or (lambda: core.Immich(self.cfg["immich_url"], core.api_key()))
         self._st = None
+        self._qs = None
         self._cache = OrderedDict()     # rendered frames, in memory only: no photos are kept on disk
 
     # ----- plumbing -----
@@ -31,6 +33,17 @@ class Photos:
         if self._st is None:
             self._st = core.Store()
         return self._st
+
+    @property
+    def qs(self):
+        if self._qs is None:
+            self._qs = QualityStore()
+        return self._qs
+
+    def book(self):
+        """The scores of the cleared photos (Q1), as of now."""
+        return scoring.Book(self.qs, self.st.db, quality.version(self.cfg), content.version(self.cfg),
+                            self.cfg)
 
     def immich(self):
         if not self.cfg.get("immich_url"):
@@ -91,9 +104,26 @@ class Photos:
             h["pos"] -= 1
         return None
 
+    def candidates(self):
+        """Pool rows to try, in the pool's weighted order. With selection on (Q1: `min_score` or `keep_top_pct`),
+        the photos that pass come first and the rest after, so a re-check that refuses every passing photo still
+        leaves something to show; with too few passing (`min_keep`), the pool as it is."""
+        sel = scoring.selection(self.cfg)
+        rows = self.st.pick(self.version, self.cfg, n=10 ** 6 if sel else 20)
+        if sel and rows:
+            try:
+                combined = {aid: s[1] for aid, s in self.book().scores().items()}
+                keep = scoring.passing(self.cfg, combined, [r[0] for r in rows])
+            except Exception:                       # never let scoring stop the frame
+                keep = None
+            if keep is not None:
+                good = [r for r in rows if r[0] in keep][:20]
+                return good + [r for r in rows[:20] if r[0] not in keep]
+        return rows[:20]
+
     def _pick_new(self, im, current):
         """A new photo from the pool, other than the current one unless it's the only one that may be shown."""
-        rows = self.st.pick(self.version, self.cfg)
+        rows = self.candidates()
         if not rows:
             raise NothingToShow("no cleared photos yet")
         for aid, thumbhash, people in rows:
@@ -108,8 +138,9 @@ class Photos:
             return photo
         raise NothingToShow("none of the photos picked passed the re-check")
 
-    def choose(self, badge, direction):
-        """The photo to show for next, prev or current, re-checked with Immich just now."""
+    def choose(self, badge, direction, why=None, record=False, reported=None):
+        """The photo to show for next, prev or current, re-checked with Immich just now. With record=True it's a
+        badge's request, kept as feedback (Q1): `why` is the badge's reason, `reported` the photo a report was for."""
         with self.lock:
             im = self.immich()
             try:
@@ -117,6 +148,8 @@ class Photos:
             except ImmichError:
                 pass                                    # tried again next time
             h = self.history(badge)
+            asked = direction
+            before = h["items"][h["pos"]] if 0 <= h["pos"] < len(h["items"]) else None
             photo = None
             if direction == "prev":
                 while photo is None and h["pos"] > 0:
@@ -143,6 +176,12 @@ class Photos:
                         h["pos"] = len(h["items"]) - 1
                     self.st.shown(photo["asset"]["id"])
             self._save_history(badge, h)
+            if record:
+                try:
+                    self.qs.event(badge, "report" if reported else asked, why, photo["asset"]["id"],
+                                  reported or before)
+                except Exception:                       # feedback is nice to have; the frame isn't
+                    pass
             return photo
 
     def preview_photo(self, aid):
@@ -208,3 +247,24 @@ class Photos:
         return {"cleared": st.cleared(self.version),
                 "pool_target": self.cfg["pool_target"],
                 "queued_labels": st.db.execute("SELECT count(*) FROM pending").fetchone()[0]}
+
+    def quality_status(self):
+        """Counts only (it's on /health): photos scored, rated, and what selection does now."""
+        book = self.book()
+        c = self.qs.counts(book.version, book.content_version)
+        sel = scoring.selection(self.cfg)
+        out = {"scored": c["scored"], "described": c["described"], "rated": c["rated"],
+               "model": scoring.load_model()["kind"],
+               "selection": "off" if sel is None else f"{sel[0]} {sel[1]:g}"}
+        if sel:
+            pool = [r[0] for r in st_ids(self.st, self.version)]
+            keep = scoring.passing(self.cfg, {a: s[1] for a, s in book.scores().items()}, pool)
+            out["passing"] = None if keep is None else len(keep)
+            if keep is None:
+                out["selection"] += f" (fewer than {self.cfg.get('min_keep', scoring.MIN_KEEP)} pass: ignored)"
+        return out
+
+
+def st_ids(st, version):
+    return st.db.execute("SELECT id FROM checked c WHERE ok=1 AND version=? AND NOT EXISTS "
+                         "(SELECT 1 FROM blocked b WHERE b.id=c.id)", (version,)).fetchall()

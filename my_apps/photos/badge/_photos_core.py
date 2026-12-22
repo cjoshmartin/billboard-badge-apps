@@ -233,18 +233,21 @@ def parse_url(url):
     return host, port, prefix
 
 
-def _extra(panel, badge):
+def _extra(panel, badge, why=None):
     q = "&panel=%s" % panel if panel else ""
-    return q + ("&badge=%s" % _quote(badge) if badge else "")
+    q += "&badge=%s" % _quote(badge) if badge else ""
+    return q + ("&why=%s" % _quote(why) if why else "")
 
 
-def frame_path(direction, panel, badge=None):
-    """B1: badge=<name> keeps a per-badge history for prev."""
-    return "/frame?dir=%s%s" % (direction, _extra(panel, badge))
+def frame_path(direction, panel, badge=None, why=None):
+    """B1: badge=<name> keeps a per-badge history for prev. Q1: why=<wake>
+    (timer, b, a, boot, reset, ...) tells the bridge a person's skip from the
+    hourly wake, for its quality score; the bridge works without it."""
+    return "/frame?dir=%s%s" % (direction, _extra(panel, badge, why))
 
 
-def report_path(photo_id, panel=None, badge=None):
-    return "/report?id=%s%s" % (_quote(photo_id), _extra(panel, badge))
+def report_path(photo_id, panel=None, badge=None, why=None):
+    return "/report?id=%s%s" % (_quote(photo_id), _extra(panel, badge, why))
 
 
 def _quote(s):
